@@ -16,7 +16,11 @@
 | `vision/hand_input.py` | 인식 결과를 제어용 메시지(HandFrame)로 변환. 기본 분류와 좌표 규칙으로 `palm / pinch / fist / no_gesture` 판정 |
 | `control/follow.py` | 손 위치 추종 상태기계. 기준점, 주먹 클러치, 핀치 유지 후 집기·놓기 1회, 입력이 끊기면 정지 |
 | `vision/follow_demo.py` | 웹캠 + 추종 제어를 PyBullet 없이 가짜 그리퍼로 확인 |
+| `app.py` | 통합 실행: 웹캠 손동작 → 추종 제어 → PyBullet Panda. 오른쪽 패널에 인식 상태와 위에서 본 작업대 표시 |
+| `sim/robot.py` | PyBullet Panda 장면(큐브, 목표 구역)과 명령 실행. 화면 속도 → 손끝 목표 위치 → 역기구학, 집기·놓기 순서 진행, 큐브 높이로 잡음 판정 |
+| `sim/sim_keyboard.py` | 카메라 없이 방향키·Space로 큐브 운반 시험 (손 추종과 같은 명령 형식) |
 | `tests/test_follow.py` | 웹캠 없이 도는 단위 테스트 (안전 규칙 24개) |
+| `tests/test_sim.py` | 창 없이(DIRECT) 도는 시뮬레이터 테스트 (이동 방향, 경계, 운반, 제어기 연결 9개) |
 | `experiments/` | 공개 XR 손 제스처 데이터([travis-moore/egocentric-xr-hand-gestures](https://huggingface.co/datasets/travis-moore/egocentric-xr-hand-gestures), CC BY 4.0) 분석 스크립트. 데이터는 저장소에 없으며 따로 내려받는다 |
 | `check_env.py` | 카메라와 GUI 없이 설치 상태 검사 |
 
@@ -71,6 +75,10 @@ VS Code에서는 `Hand2Arm` 폴더를 열고 **Python: Select Interpreter**에�
 .\.venv\Scripts\python.exe vision\landmark_demo.py --camera 1   # 다른 카메라
 .\.venv\Scripts\python.exe vision\follow_demo.py         # 손 위치 추종·핀치 확인 (가짜 그리퍼, Q 종료·Esc 일시정지·R 초기화)
 .\.venv\Scripts\python.exe tests\test_follow.py -v      # 인식 메시지·추종 제어 단위 테스트
+.\.venv\Scripts\python.exe app.py                     # 통합 실행: 손으로 큐브 운반 (Q 종료·Esc 일시정지·R 초기화, --no-gui는 PyBullet 창 없이)
+.\.venv\Scripts\python.exe app.py --check             # 카메라·창 없이 빈 화면 정지 검사
+.\.venv\Scripts\python.exe sim\sim_keyboard.py          # 키보드로 큐브 운반 (방향키 이동, Space 집기·놓기, P 일시정지, R 초기화, Q 종료)
+.\.venv\Scripts\python.exe tests\test_sim.py -v         # 시뮬레이터 단위 테스트 (창 없음)
 ```
 
 아래 표는 기존 명령 표시 데모 기준이다. 추종 모드에서는 손을 펴서 기준 위치를 잡는다.
