@@ -8,7 +8,15 @@
 
 ## 현재 데모
 
-현재 손 관절 관찰, 기본 제스처 명령 표시, 손 위치 추종과 핀치 집기·놓기(가짜 그리퍼)를 실행할 수 있다. PyBullet 로봇팔 제어는 구현 예정이다.
+웹캠 앞에서 손바닥을 펴고 움직이면 PyBullet의 Franka Panda가 따라 움직이고, 핀치로 빨간 큐브를 집어 초록 구역에 놓을 수 있다. 손 모양 판정은 현재 MediaPipe 기본 분류기와 좌표 규칙을 사용한다. 직접 학습한 분류 모델은 구현 예정이다([아직 없는 것](#아직-없는-것)).
+
+```
+웹캠 → MediaPipe(관절 21개) → hand_input.py ──HandFrame──▶ follow.py ──Command──▶ sim/robot.py (Panda)
+                                                            ▲                           │
+                                                            └──── holding, busy ◀───────┘
+```
+
+입력과 로봇 사이는 메시지 두 개로만 연결된다. 같은 Command를 키보드(`sim/sim_keyboard.py`)나 가짜 그리퍼(`vision/follow_demo.py`)로도 주고받을 수 있어서 각 부분을 따로 시험할 수 있다.
 
 | 파일 | 역할 |
 |---|---|
@@ -44,7 +52,7 @@ Set-Location -LiteralPath <프로젝트 폴더>
 | scikit-learn | 가상 참가자 4명의 양손을 사람 단위로 분리 |
 | PyBullet DIRECT | Panda 로드 후 그리퍼 목표를 x축으로 30mm 옮겨 역기구학 계산. 관절값을 적용했을 때 위치 오차 1mm 이하 |
 
-역기구학 검사는 계산한 각도를 즉시 적용한다. 모터를 움직여 큐브를 집는 시험과 실제 손 인식은 별도로 진행한다.
+역기구학 검사는 계산한 각도를 즉시 적용한다. 모터로 큐브를 집어 옮기는 시험은 `tests\test_sim.py`에서 한다.
 
 ### 다른 PC에서 처음 설치할 때
 
@@ -66,22 +74,54 @@ VS Code에서는 `Hand2Arm` 폴더를 열고 **Python: Select Interpreter**에�
 
 ## 실행
 
-4단계에서는 `--lab`을 사용한다. 창에서 N은 관절 번호 전환, P는 현재 좌표 21행 출력, Q 또는 Esc는 종료다. 초록 십자선은 손바닥 중심, 주황 선은 두 손끝 간격이다.
+모든 명령은 프로젝트 폴더에서 실행한다. 다른 카메라는 명령 뒤에 `--camera 1`을 붙인다.
+
+### 카메라 없이 하는 검사
 
 ```powershell
-.\.venv\Scripts\python.exe vision\landmark_demo.py --lab     # 손 좌표 관찰 실습
-.\.venv\Scripts\python.exe vision\landmark_demo.py --check   # 카메라 없이 모델 검사
-.\.venv\Scripts\python.exe vision\landmark_demo.py           # 웹캠 실행, 종료는 q 또는 Esc
-.\.venv\Scripts\python.exe vision\landmark_demo.py --camera 1   # 다른 카메라
-.\.venv\Scripts\python.exe vision\follow_demo.py         # 손 위치 추종·핀치 확인 (가짜 그리퍼, Q 종료·Esc 일시정지·R 초기화)
-.\.venv\Scripts\python.exe tests\test_follow.py -v      # 인식 메시지·추종 제어 단위 테스트
-.\.venv\Scripts\python.exe app.py                     # 통합 실행: 손으로 큐브 운반 (Q 종료·Esc 일시정지·R 초기화, --no-gui는 PyBullet 창 없이)
-.\.venv\Scripts\python.exe app.py --check             # 카메라·창 없이 빈 화면 정지 검사
-.\.venv\Scripts\python.exe sim\sim_keyboard.py          # 키보드로 큐브 운반 (방향키 이동, Space 집기·놓기, P 일시정지, R 초기화, Q 종료)
-.\.venv\Scripts\python.exe tests\test_sim.py -v         # 시뮬레이터 단위 테스트 (창 없음)
+.\.venv\Scripts\python.exe tests\test_follow.py -v           # 인식 규칙·추종 제어 테스트 24개
+.\.venv\Scripts\python.exe tests\test_sim.py -v              # 시뮬레이터 테스트 9개 (창 없음)
+.\.venv\Scripts\python.exe vision\landmark_demo.py --check    # 모델 검사: 빈 화면 → STOP
+.\.venv\Scripts\python.exe app.py --check                     # 통합 검사: 빈 화면 → 로봇 정지
 ```
 
-아래 표는 기존 명령 표시 데모 기준이다. 추종 모드에서는 손을 펴서 기준 위치를 잡는다.
+### 화면이 뜨는 실행 (권장 순서)
+
+| 단계 | 명령 | 확인할 것 |
+|---|---|---|
+| ① 손 관절 | `.\.venv\Scripts\python.exe vision\landmark_demo.py --lab` | 관절 21개, 손바닥 중심(초록 십자), 엄지–검지 간격(주황 선) |
+| ② 추종 제어 | `.\.venv\Scripts\python.exe vision\follow_demo.py` | 로봇 없이 가짜 그리퍼로 추종·핀치 규칙 확인 |
+| ③ 로봇 단독 | `.\.venv\Scripts\python.exe sim\sim_keyboard.py` | 키보드로 큐브 운반 |
+| ④ 통합 | `.\.venv\Scripts\python.exe app.py` | **손으로 큐브 운반.** PyBullet 창이 무거우면 `--no-gui` |
+
+### 손 조작 (②, ④)
+
+| 손 모양 | 동작 |
+|---|---|
+| ✋ 손바닥 펴기 | 펴는 순간 그 자리가 기준점. 이후 손바닥이 움직인 만큼 그리퍼가 따라감 |
+| 🤏 핀치 (엄지·검지 붙이고 나머지 세 손가락 펴기) 0.3초 유지 | 이동 정지 후 집기 또는 놓기 한 번. 들고 있으면 놓기, 아니면 집기 |
+| ✊ 주먹 | 추종 해제. 손을 옮긴 뒤 다시 펴면 그 자리에서 이어감 (마우스를 들어 옮기는 것과 같음) |
+| 손 없음 / 그 외 모양 | 즉시 정지. 들고 있던 큐브는 놓지 않음 |
+
+- 다음 핀치를 받으려면 손을 한 번 다시 펴야 한다. 핀치를 계속 쥐고 있어도 반복 작동하지 않는다.
+- 집기·놓기 동작 중(약 2초)에는 손 입력을 받지 않는다.
+- 오른쪽 패널 아래 지도는 위에서 본 작업대다. 화면 오른쪽 = 로봇의 오른쪽, 화면 위 = 로봇의 앞.
+
+### 키
+
+| 키 | ① landmark_demo | ② follow_demo | ③ sim_keyboard | ④ app |
+|---|---|---|---|---|
+| Q | 종료 | 종료 | 종료 | 종료 |
+| Esc | 종료 | 일시정지 | 일시정지 (P도 가능) | 일시정지 (로봇도 멈춤) |
+| R | | 초기화 | 초기화 | 초기화 (로봇·큐브 원위치) |
+| 방향키 / Space | | | 이동 / 집기·놓기 | |
+| N / P | 관절 번호 / 좌표 출력 (`--lab`) | | | |
+
+PyBullet 창은 한 번 클릭해야 키를 받는다. 카메라는 Ctrl + 왼쪽 끌기로 회전, 휠로 확대한다(돌리면 화면과 키 방향이 어긋난다).
+
+### 참고: 기존 명령 표시 데모
+
+`landmark_demo.py`(--lab 없이)는 MediaPipe 기본 제스처를 명령 글자로 보여 주는 초기 데모다. 로봇 조작과는 연결되어 있지 않다.
 
 | 손 모양 | 명령 |
 |---|---|
@@ -91,6 +131,16 @@ VS Code에서는 `Hand2Arm` 폴더를 열고 **Python: Select Interpreter**에�
 | 👎 엄지 아래 | BACKWARD |
 | ✋ 손바닥 / 그 외 / 손 없음 | STOP |
 
+## 아직 없는 것
+
+| 항목 | 내용 |
+|---|---|
+| 직접 학습한 분류 모델 | 좌표 수집 → 전처리 → PyTorch MLP 학습 → 사람 단위 평가 → `app.py` 연결. 연결부(`hand_input.from_trained`, `FollowController(require_trained=True)`)만 준비됨 |
+| 좌표 수집 도구 | `vision/collect.py` (원본 영상은 저장하지 않음) |
+| 성공 판정·기록 | 이동·정지·집기·운반 기준 자동 판정과 시도별 기록. 지금 운반 횟수는 "놓은 뒤 큐브가 구역 안 바닥에 있음"만 센다 |
+| 조정값 확정 | 핀치 기준, 속도, 집기 시간 등은 시작값이다. 각 파일 상단 상수에 모여 있다 |
+| 위치 필터 | 손 떨림을 줄이는 One Euro 필터 비교 |
+
 ## 문제 해결
 
 | 증상 | 해결 |
@@ -99,3 +149,7 @@ VS Code에서는 `Hand2Arm` 폴더를 열고 **Python: Select Interpreter**에�
 | `모델 파일을 내려받아 이 위치에 두세요` | `gesture_recognizer.task`가 `vision\` 안이 아니라 폴더 최상위에 있어야 함 |
 | mediapipe 설치 실패 | Python 버전 확인 (`python --version`) 후 조원과 같은 버전으로 가상환경 재생성 |
 | 사용자 폴더 이름이 한글 | 영문 경로(예: `D:\dev\hand2arm`)에서 작업 |
+| `can't open file` | 프로젝트 폴더에서 실행했는지 확인 |
+| PyBullet 창에서 키가 안 먹음 | 창을 한 번 클릭. `app.py`는 웹캠 창에서 눌러도 됨 |
+| 핀치가 잘 안 잡힘 | 나머지 세 손가락을 확실히 펴고 손바닥을 카메라 쪽으로. 패널의 `ratio 4-8`이 0.20 이하인지 확인 |
+| 큐브를 못 집음 | 십자를 큐브 중심 위에 맞춘 뒤 핀치. 큐브가 엉뚱한 곳에 있으면 R |
