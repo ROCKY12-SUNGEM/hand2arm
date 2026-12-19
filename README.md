@@ -6,9 +6,7 @@
 ![MediaPipe](https://img.shields.io/badge/MediaPipe-Tasks-0097A7?style=flat-square)
 ![PyBullet](https://img.shields.io/badge/PyBullet-Panda-1F2937?style=flat-square)
 
-## 목표와 현재 데모
-
-1월 10일 목표는 손 위치로 로봇팔을 움직이고 엄지와 검지를 맞대서 큐브를 집고 놓는 것이다. 왼손과 오른손은 한 손씩 수집하고 따로 검증한다. 1월 31일까지 직접 학습한 모델을 실제 시뮬레이션 제어에 연결한다.
+## 현재 데모
 
 현재 손 관절 관찰, 기본 제스처 명령 표시, 손 위치 추종과 핀치 집기·놓기(가짜 그리퍼)를 실행할 수 있다. PyBullet 로봇팔 제어는 구현 예정이다.
 

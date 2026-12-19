@@ -47,7 +47,7 @@ class FollowController:
                  require_trained=False):
         self.gain, self.max_speed, self.deadband = gain, max_speed, deadband
         self.stale_ms, self.confirm_ms, self.min_score = stale_ms, confirm_ms, min_score
-        self.require_trained = require_trained  # 1/31 모드: 학습 모델의 pinch만 동작시킨다
+        self.require_trained = require_trained  # True면 학습 모델의 pinch만 동작시킨다
         self.paused = False
         self._reset_pending = False
         self._clear()
