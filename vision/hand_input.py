@@ -1,4 +1,4 @@
-"""인식 → 제어 메시지(HandFrame)를 만든다. PLAN.md §6의 첫 번째 인터페이스다.
+"""인식 → 제어 메시지(HandFrame)를 만든다. control/follow.py가 이 메시지를 받는다.
 
 기본 방식(source="baseline")은 MediaPipe 기본 분류와 좌표 규칙을 조합한다.
 학습 방식(source="trained")은 조원이 학습한 모델의 결과를 같은 HandFrame에 담는다.
@@ -11,7 +11,7 @@ import numpy as np
 
 LABELS = ("palm", "pinch", "fist", "no_gesture")
 
-# 기본 방식의 시작값. 웹캠 예비 시험 뒤 조정하고 바꾸면 DECISIONS.md에 남긴다.
+# 기본 방식의 시작값. 웹캠 예비 시험 뒤 조정한다.
 MIN_SCORE = 0.60       # 기본 분류 점수 하한 (landmark_demo.py와 같은 시작값)
 PINCH_RATIO = 0.20     # 엄지 끝(4)–검지 끝(8) 거리 ÷ 손 크기(0–9). XR 자료 분석 기준값
 OPEN_RATIO = 0.50      # 이보다 벌어져야 규칙상 '편 손'으로 인정 (핀치와의 여유 구간)
