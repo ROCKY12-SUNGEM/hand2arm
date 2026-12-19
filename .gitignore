@@ -1,0 +1,40 @@
+# 가상환경
+.venv/
+venv/
+
+# 파이썬 캐시
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# 모델 파일 (각자 내려받거나 공유 경로에서 받기)
+*.task
+*.pt
+*.pth
+models/*
+!models/.gitkeep
+
+# 원본 영상, 개인 데이터
+*.mp4
+*.avi
+*.mov
+data/raw/
+data/private/
+data/derived/egocentric-xr-hand-gestures/
+
+# 비밀 정보
+.env
+
+# 편집기
+.vscode/
+.idea/
+
+# 내부 문서 (기획·진행 기록, 저장소에 올리지 않음)
+docs/
+
+# AI 작업 안내 (개인용, 저장소에 올리지 않음)
+CLAUDE.md
+AGENTS.md
+
+# 회의용 계획 (내부 문서)
+Hand2Arm_스터디_실행계획.md
