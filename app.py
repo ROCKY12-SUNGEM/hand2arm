@@ -8,10 +8,11 @@ follow_demo.py의 가짜 그리퍼 자리에 진짜 시뮬레이터가 들어간
 
     .\\.venv\\Scripts\\python.exe app.py              # 웹캠 + PyBullet 창
     .\\.venv\\Scripts\\python.exe app.py --no-gui     # PyBullet 창 없이 (오른쪽 패널 지도만)
+    .\\.venv\\Scripts\\python.exe app.py --player P1 --hand right   # 시도 결과를 CSV로 저장
     .\\.venv\\Scripts\\python.exe app.py --check      # 카메라·창 없이 빈 화면 정지 검사
 
 조작: 손바닥 펴기 = 추종, 핀치 유지 = 집기/놓기, 주먹 = 추종 해제(손 옮기기)
-키(웹캠 창 또는 PyBullet 창): Q 종료, Esc 일시정지, R 초기화
+키(웹캠 창 또는 PyBullet 창): Enter 시도 시작(장면 초기화 후 60초), Q 종료, Esc 일시정지, R 초기화
 """
 
 import argparse
@@ -23,6 +24,7 @@ import numpy as np
 from control.follow import FollowController
 from sim import robot as R
 from sim.robot import DeliveryCounter, PandaSim
+from sim.tasks import TrialSession, player_code
 from vision.hand_input import from_result
 from vision.landmark_demo import MODEL, draw_skeleton, read_landmarks
 
@@ -30,11 +32,11 @@ MAX_DT = 0.1  # 프레임이 늦게 와도 시뮬레이션을 한 번에 이보�
 GREEN, ORANGE, WHITE, GRAY = (150, 230, 85), (55, 190, 255), (245, 245, 245), (110, 110, 110)
 
 
-def draw_panel(height, msg, cmd, st, deliveries, paused):
+def draw_panel(height, msg, cmd, st, deliveries, paused, trial=""):
     panel = np.full((height, 380, 3), (34, 28, 23), dtype=np.uint8)
 
-    def text(y, s, color=WHITE):
-        cv2.putText(panel, s, (16, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 1, cv2.LINE_AA)
+    def text(y, s, color=WHITE, scale=0.55):
+        cv2.putText(panel, s, (16, y), cv2.FONT_HERSHEY_SIMPLEX, scale, color, 1, cv2.LINE_AA)
 
     text(30, "HAND2ARM", GREEN)
     if msg.detected:
@@ -53,8 +55,10 @@ def draw_panel(height, msg, cmd, st, deliveries, paused):
         text(174, f"Robot  {'HOLDING' if st.holding else 'EMPTY'}", ORANGE if st.holding else GREEN)
     text(200, f"Delivered {deliveries}   cube in zone: {'YES' if st.in_zone else 'no'}")
 
+    text(226, trial, GREEN if trial.startswith("SUCCESS") else ORANGE)
+
     # 위에서 본 작업대. 화면 방향 그대로: 오른쪽 = 로봇 -y, 위쪽 = 로봇 +x.
-    top, size = 225, 320
+    top, size = 245, 300
     span = 2 * max(R.HALF) + 0.04
     scale = size / span
 
@@ -70,7 +74,7 @@ def draw_panel(height, msg, cmd, st, deliveries, paused):
     cv2.rectangle(panel, (c[0] - h, c[1] - h), (c[0] + h, c[1] + h), (60, 80, 230), -1)
     cv2.drawMarker(panel, px(*st.tip[:2]), ORANGE if st.holding else WHITE,
                    cv2.MARKER_CROSS, 26, 2)
-    text(top + size + 28, "Q quit   Esc pause   R reset")
+    text(top + size + 28, "Enter trial  Q quit  Esc pause  R reset", scale=0.48)
     return panel
 
 
@@ -111,11 +115,12 @@ def check():
         sim.close()
 
 
-def run(camera, gui):
+def run(camera, gui, player=None, hand="-"):
     import pybullet as pb
 
     mp, recognizer = make_recognizer()
     sim, ctrl, deliveries = PandaSim(gui=gui), FollowController(), DeliveryCounter()
+    trials, start_trial = TrialSession(player, hand), False
     cap = cv2.VideoCapture(camera)
     title = "Hand2Arm"
     try:
@@ -141,6 +146,11 @@ def run(camera, gui):
                 # 일시정지 중에는 시뮬레이션도 멈춘다. 초기화 명령만 통과시킨다.
                 if not ctrl.paused or cmd.reset:
                     st = sim.step(cmd, dt)
+                now_s = now_ms / 1000
+                if cmd.reset and start_trial:  # 장면이 초기화된 바로 그 프레임부터 시간을 잰다
+                    trials.begin(now_s)
+                    start_trial = False
+                trials.update(st, now_s)
                 if cmd.action:
                     print(f"{now_ms} ms  {cmd.action}")
                 if deliveries.update(st):
@@ -152,7 +162,8 @@ def run(camera, gui):
                     if msg.palm_xy:
                         cv2.drawMarker(frame, (int(msg.palm_xy[0] * w), int(msg.palm_xy[1] * h)),
                                        GREEN, cv2.MARKER_CROSS, 22, 3)
-                panel = draw_panel(max(h, 600), msg, cmd, st, deliveries.count, ctrl.paused)
+                panel = draw_panel(max(h, 600), msg, cmd, st, deliveries.count, ctrl.paused,
+                                   trials.text(now_s))
                 if h < len(panel):
                     frame = cv2.copyMakeBorder(frame, 0, len(panel) - h, 0, 0, cv2.BORDER_CONSTANT)
                 cv2.imshow(title, np.hstack((frame, panel)))
@@ -161,22 +172,28 @@ def run(camera, gui):
                 key = cv2.waitKey(1) & 0xFF
                 keys = set()
                 if key != 255:
-                    keys.add(chr(key).lower() if key != 27 else "esc")
+                    keys.add({27: "esc", 13: "enter"}.get(key, chr(key).lower()))
                 if gui:
                     for code, flag in pb.getKeyboardEvents(physicsClientId=sim.cid).items():
-                        if flag & pb.KEY_WAS_TRIGGERED and code in (27, ord("q"), ord("r")):
-                            keys.add("esc" if code == 27 else chr(code))
+                        if flag & pb.KEY_WAS_TRIGGERED:
+                            keys.add({27: "esc", pb.B3G_RETURN: "enter",
+                                      ord("q"): "q", ord("r"): "r"}.get(code, ""))
                 if "q" in keys or cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE) < 1:
                     break
                 if "esc" in keys:
                     ctrl.toggle_pause()
                 if "r" in keys:
+                    trials.abort(now_s, "reset")
+                if "enter" in keys and not trials.active:
+                    start_trial = True
+                if "r" in keys or start_trial:
                     ctrl.reset()
                     if ctrl.paused:
                         ctrl.toggle_pause()
     except pb.error:
         pass  # PyBullet 창을 닫으면 연결이 끊긴다.
     finally:
+        trials.abort(monotonic_ns() / 1e9, "quit")
         cap.release()
         cv2.destroyAllWindows()
         sim.close()
@@ -187,13 +204,22 @@ def main():
     parser.add_argument("--check", action="store_true", help="카메라·창 없이 빈 화면 정지 검사")
     parser.add_argument("--camera", type=int, default=0)
     parser.add_argument("--no-gui", action="store_true", help="PyBullet 창을 열지 않는다")
+    parser.add_argument("--player", help="참가자 코드(P1 등). 주면 시도 결과를 CSV에 저장한다")
+    parser.add_argument("--hand", choices=("left", "right"), help="실제로 쓰는 손. --player와 함께 쓴다")
     options = parser.parse_args()
+    if options.player:
+        try:
+            player_code(options.player)
+        except ValueError as e:
+            parser.error(str(e))
+        if not options.hand:
+            parser.error("--player를 쓰면 --hand left 또는 right도 필요합니다")
     if not MODEL.is_file():
         raise SystemExit(f"모델 파일을 내려받아 이 위치에 두세요. {MODEL}")
     if options.check:
         check()
     else:
-        run(options.camera, gui=not options.no_gui)
+        run(options.camera, not options.no_gui, options.player, options.hand or "-")
 
 
 if __name__ == "__main__":

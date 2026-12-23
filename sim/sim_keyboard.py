@@ -9,8 +9,10 @@ PyBullet 창을 클릭해 선택한 뒤 조작한다.
   방향키  평면 이동 (화면 위쪽 = 로봇 앞)
   Space   집기 / 놓기 (들고 있으면 놓기)
   Esc, P  일시정지      R  초기화      Q  종료
+  Enter   시도 시작 (장면 초기화 후 60초). --player P1을 주면 결과를 CSV에 저장한다
 """
 
+import argparse
 import sys
 import time
 from pathlib import Path
@@ -22,6 +24,7 @@ sys.path.insert(0, str(ROOT))
 
 from control.follow import MAX_SPEED, Command  # noqa: E402
 from sim.robot import DeliveryCounter, PandaSim  # noqa: E402
+from sim.tasks import TrialSession, player_code  # noqa: E402
 
 FPS = 30
 ARROWS = {pb.B3G_LEFT_ARROW: (-1, 0), pb.B3G_RIGHT_ARROW: (1, 0),
@@ -45,14 +48,28 @@ def read_keys(keys, holding, busy):
 
 
 def main():
+    parser = argparse.ArgumentParser(description="키보드 운반 시험")
+    parser.add_argument("--player", help="참가자 코드(P1 등). 주면 시도 결과를 CSV에 저장한다")
+    options = parser.parse_args()
+    if options.player:
+        try:
+            player_code(options.player)
+        except ValueError as e:
+            parser.error(str(e))
+    trials = TrialSession(options.player, mode="keyboard", classifier="-")
     sim = PandaSim(gui=True)
     paused, label, deliveries = False, None, DeliveryCounter()
     try:
         st = sim.state()
         while pb.isConnected(sim.cid):
             start = time.perf_counter()
-            cmd, toggle, quit_ = read_keys(pb.getKeyboardEvents(physicsClientId=sim.cid),
-                                           st.holding, st.busy)
+            keys = pb.getKeyboardEvents(physicsClientId=sim.cid)
+            cmd, toggle, quit_ = read_keys(keys, st.holding, st.busy)
+            if cmd.reset:
+                trials.abort(start, "reset")
+            begin = bool(keys.get(pb.B3G_RETURN, 0) & pb.KEY_WAS_TRIGGERED) and not trials.active
+            if begin:
+                cmd = Command(reset=True)
             if quit_:
                 break
             if toggle:
@@ -61,6 +78,9 @@ def main():
                 st = sim.step(cmd, 1 / FPS)
                 if cmd.reset:
                     paused = False
+            if begin:
+                trials.begin(start)
+            trials.update(st, start)
             if cmd.action:
                 print(f"{st.t:7.2f} s  {cmd.action}")
             if deliveries.update(st):
@@ -68,7 +88,7 @@ def main():
 
             status = ("PAUSED" if paused else st.phase.upper() or
                       ("HOLDING" if st.holding else "EMPTY"))
-            text = f"{status}   in zone: {'YES' if st.in_zone else 'no'}   delivered: {deliveries.count}"
+            text = f"{status}   in zone: {'YES' if st.in_zone else 'no'}   delivered: {deliveries.count}   {trials.text(start)}"
             label = pb.addUserDebugText(text, [0.25, 0.30, 0.30], [1, 1, 1], 1.3,
                                         replaceItemUniqueId=-1 if label is None else label,
                                         physicsClientId=sim.cid)
@@ -76,6 +96,7 @@ def main():
     except pb.error:
         pass  # 창을 닫으면 연결이 끊긴다.
     finally:
+        trials.abort(time.perf_counter(), "quit")
         sim.close()
 
 

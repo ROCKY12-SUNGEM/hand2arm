@@ -58,7 +58,8 @@ class SimState:
     holding: bool
     busy: bool
     phase: str            # "" / "grab:descend" 같은 진행 단계
-    in_zone: bool         # 큐브가 목표 구역 안 바닥에 있다
+    in_zone: bool         # 큐브 전체(모서리 포함)가 목표 구역 안 바닥에 있다
+    gripper_open: bool    # 손가락을 여는 명령 상태
     t: float              # 시뮬레이션 시간(s)
 
 
@@ -204,6 +205,16 @@ class PandaSim:
                                      forces=[FINGER_FORCE] * len(self.fingers), physicsClientId=c)
 
     # ── 상태 ──
+    def _cube_in_zone(self):
+        """큐브 전체가 구역 안 바닥에 있는지. 돌아간 큐브는 모서리가 더 튀어나오므로 회전까지 본다."""
+        pos, quat = pb.getBasePositionAndOrientation(self.cube, physicsClientId=self.cid)
+        m = pb.getMatrixFromQuaternion(quat)
+        if pos[2] >= CUBE_HALF + 0.01:
+            return False
+        # 회전행렬 k행의 절댓값 합 × 반 변 = 중심에서 k축 방향으로 가장 먼 모서리까지의 거리
+        return all(abs(pos[k] - ZONE_CENTER[k]) + CUBE_HALF * sum(map(abs, m[3 * k:3 * k + 3]))
+                   <= ZONE_HALF for k in (0, 1))
+
     def _cube(self):
         return pb.getBasePositionAndOrientation(self.cube, physicsClientId=self.cid)[0]
 
@@ -211,10 +222,9 @@ class PandaSim:
         tip = pb.getLinkState(self.robot, self.tip_link, computeForwardKinematics=True,
                               physicsClientId=self.cid)[4]
         cube = self._cube()
-        on_floor = cube[2] < CUBE_HALF + 0.01
-        in_zone = on_floor and all(abs(cube[k] - ZONE_CENTER[k]) <= ZONE_HALF for k in (0, 1))
         phase = f"{self.action}:{self.steps[self.step_i][0]}" if self.steps else ""
-        return SimState(tuple(tip), tuple(cube), self.holding, self.busy, phase, in_zone, self.t)
+        return SimState(tuple(tip), tuple(cube), self.holding, self.busy, phase,
+                        self._cube_in_zone(), self.finger == FINGER_OPEN, self.t)
 
 
 class DeliveryCounter:

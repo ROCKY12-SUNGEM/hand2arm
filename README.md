@@ -27,8 +27,10 @@
 | `app.py` | 통합 실행: 웹캠 손동작 → 추종 제어 → PyBullet Panda. 오른쪽 패널에 인식 상태와 위에서 본 작업대 표시 |
 | `sim/robot.py` | PyBullet Panda 장면(큐브, 목표 구역)과 명령 실행. 화면 속도 → 손끝 목표 위치 → 역기구학, 집기·놓기 순서 진행, 큐브 높이로 잡음 판정 |
 | `sim/sim_keyboard.py` | 카메라 없이 방향키·Space로 큐브 운반 시험 (손 추종과 같은 명령 형식) |
+| `sim/tasks.py` | 집기·운반 자동 판정, 시도별 CSV 기록과 요약 |
 | `tests/test_follow.py` | 웹캠 없이 도는 단위 테스트 (안전 규칙 24개) |
 | `tests/test_sim.py` | 창 없이(DIRECT) 도는 시뮬레이터 테스트 (이동 방향, 경계, 운반, 제어기 연결 9개) |
+| `tests/test_tasks.py` | 판정 규칙, 기록 저장, 실제 운반 판정 테스트 14개 |
 | `experiments/` | 공개 XR 손 제스처 데이터([travis-moore/egocentric-xr-hand-gestures](https://huggingface.co/datasets/travis-moore/egocentric-xr-hand-gestures), CC BY 4.0) 분석 스크립트. 데이터는 저장소에 없으며 따로 내려받는다 |
 | `check_env.py` | 카메라와 GUI 없이 설치 상태 검사 |
 
@@ -81,6 +83,7 @@ VS Code에서는 `Hand2Arm` 폴더를 열고 **Python: Select Interpreter**에�
 ```powershell
 .\.venv\Scripts\python.exe tests\test_follow.py -v           # 인식 규칙·추종 제어 테스트 24개
 .\.venv\Scripts\python.exe tests\test_sim.py -v              # 시뮬레이터 테스트 9개 (창 없음)
+.\.venv\Scripts\python.exe tests\test_tasks.py -v            # 운반 판정·기록 테스트 14개
 .\.venv\Scripts\python.exe vision\landmark_demo.py --check    # 모델 검사: 빈 화면 → STOP
 .\.venv\Scripts\python.exe app.py --check                     # 통합 검사: 빈 화면 → 로봇 정지
 ```
@@ -93,6 +96,16 @@ VS Code에서는 `Hand2Arm` 폴더를 열고 **Python: Select Interpreter**에�
 | ② 추종 제어 | `.\.venv\Scripts\python.exe vision\follow_demo.py` | 로봇 없이 가짜 그리퍼로 추종·핀치 규칙 확인 |
 | ③ 로봇 단독 | `.\.venv\Scripts\python.exe sim\sim_keyboard.py` | 키보드로 큐브 운반 |
 | ④ 통합 | `.\.venv\Scripts\python.exe app.py` | **손으로 큐브 운반.** PyBullet 창이 무거우면 `--no-gui` |
+
+### 운반 기록 측정 (③, ④)
+
+```powershell
+.\.venv\Scripts\python.exe app.py                          # 연습: 판정만 하고 저장하지 않음
+.\.venv\Scripts\python.exe app.py --player P1 --hand right  # 측정: 시도마다 CSV에 저장
+.\.venv\Scripts\python.exe sim\tasks.py                    # 참가자·손별 성공 수, 시간 중앙값, 실패 이유
+```
+
+`Enter`를 누르면 장면이 초기화되고 60초가 시작된다. 큐브를 5cm 이상 들어 1초 유지한 뒤, 구역에 놓고 그리퍼가 빠진 다음 **큐브 전체**가 2초 머물면 성공이다. 측정 중 `R`이나 `Q`는 실패 1회로 남고, 일시정지해도 60초는 계속 흐른다. 기록은 `data/private/trials.csv`에 저장되며 커밋되지 않는다. 이름 대신 `P1` 같은 참가자 코드만 받는다.
 
 ### 손 조작 (②, ④)
 
@@ -114,6 +127,7 @@ VS Code에서는 `Hand2Arm` 폴더를 열고 **Python: Select Interpreter**에�
 | Q | 종료 | 종료 | 종료 | 종료 |
 | Esc | 종료 | 일시정지 | 일시정지 (P도 가능) | 일시정지 (로봇도 멈춤) |
 | R | | 초기화 | 초기화 | 초기화 (로봇·큐브 원위치) |
+| Enter | | | 시도 시작 | 시도 시작 |
 | 방향키 / Space | | | 이동 / 집기·놓기 | |
 | N / P | 관절 번호 / 좌표 출력 (`--lab`) | | | |
 
@@ -137,7 +151,7 @@ PyBullet 창은 한 번 클릭해야 키를 받는다. 카메라는 Ctrl + 왼�
 |---|---|
 | 직접 학습한 분류 모델 | 좌표 수집 → 전처리 → PyTorch MLP 학습 → 사람 단위 평가 → `app.py` 연결. 연결부(`hand_input.from_trained`, `FollowController(require_trained=True)`)만 준비됨 |
 | 좌표 수집 도구 | `vision/collect.py` (원본 영상은 저장하지 않음) |
-| 성공 판정·기록 | 이동·정지·집기·운반 기준 자동 판정과 시도별 기록. 지금 운반 횟수는 "놓은 뒤 큐브가 구역 안 바닥에 있음"만 센다 |
+| 이동·정지 판정 | 지정점 이동과 정지 거리의 자동 판정. 집기·운반 판정은 `sim/tasks.py`에 있음 |
 | 조정값 확정 | 핀치 기준, 속도, 집기 시간 등은 시작값이다. 각 파일 상단 상수에 모여 있다 |
 | 위치 필터 | 손 떨림을 줄이는 One Euro 필터 비교 |
 
