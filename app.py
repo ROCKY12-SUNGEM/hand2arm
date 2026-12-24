@@ -8,6 +8,7 @@ follow_demo.py의 가짜 그리퍼 자리에 진짜 시뮬레이터가 들어간
 
     .\\.venv\\Scripts\\python.exe app.py              # 웹캠 + PyBullet 창
     .\\.venv\\Scripts\\python.exe app.py --no-gui     # PyBullet 창 없이 (오른쪽 패널 지도만)
+    .\\.venv\\Scripts\\python.exe app.py --classifier trained          # 직접 학습한 모델로 조작
     .\\.venv\\Scripts\\python.exe app.py --player P1 --hand right   # 시도 결과를 CSV로 저장
     .\\.venv\\Scripts\\python.exe app.py --check      # 카메라·창 없이 빈 화면 정지 검사
 
@@ -88,10 +89,21 @@ def make_recognizer():
     return mp, vision.GestureRecognizer.create_from_options(config)
 
 
-def check():
+def make_reader(classifier, model_path=None):
+    """(인식 결과 → HandFrame 함수, 제어기, 기록용 이름). 두 방식은 분류만 다르고 제어는 같다."""
+    if classifier == "baseline":
+        return from_result, FollowController(), "baseline"
+    from vision.classifier import TrainedClassifier  # torch는 필요할 때만 불러온다
+    reader = TrainedClassifier(model_path)
+    print(f"학습 모델 사용: {reader.path}")
+    return reader, FollowController(require_trained=True), reader.name
+
+
+def check(classifier="baseline", model_path=None):
     """빈 화면 → NO HAND → 정지. 시뮬레이터 손끝이 움직이지 않고 집기도 일어나지 않아야 한다."""
     mp, recognizer = make_recognizer()
-    sim, ctrl = PandaSim(gui=False), FollowController()
+    read, ctrl, _ = make_reader(classifier, model_path)
+    sim = PandaSim(gui=False)
     try:
         with recognizer:
             start = sim.step(None, 0.5).tip
@@ -100,7 +112,7 @@ def check():
                 t = i * 33
                 result = recognizer.recognize_for_video(
                     mp.Image(image_format=mp.ImageFormat.SRGB, data=blank), t)
-                msg = from_result(result, t, 320, 240)
+                msg = read(result, t, 320, 240)
                 st = sim.state()
                 cmd = ctrl.step(msg, t, holding=st.holding, busy=st.busy)
                 st = sim.step(cmd, 1 / 30)
@@ -115,12 +127,13 @@ def check():
         sim.close()
 
 
-def run(camera, gui, player=None, hand="-"):
+def run(camera, gui, player=None, hand="-", classifier="baseline", model_path=None):
     import pybullet as pb
 
     mp, recognizer = make_recognizer()
-    sim, ctrl, deliveries = PandaSim(gui=gui), FollowController(), DeliveryCounter()
-    trials, start_trial = TrialSession(player, hand), False
+    read, ctrl, name = make_reader(classifier, model_path)
+    sim, deliveries = PandaSim(gui=gui), DeliveryCounter()
+    trials, start_trial = TrialSession(player, hand, classifier=name), False
     cap = cv2.VideoCapture(camera)
     title = "Hand2Arm"
     try:
@@ -141,7 +154,7 @@ def run(camera, gui, player=None, hand="-"):
                     mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), now_ms)
                 previous_ms = now_ms
 
-                msg = from_result(result, now_ms, w, h)
+                msg = read(result, now_ms, w, h)
                 cmd = ctrl.step(msg, now_ms, holding=st.holding, busy=st.busy)
                 # 일시정지 중에는 시뮬레이션도 멈춘다. 초기화 명령만 통과시킨다.
                 if not ctrl.paused or cmd.reset:
@@ -204,6 +217,9 @@ def main():
     parser.add_argument("--check", action="store_true", help="카메라·창 없이 빈 화면 정지 검사")
     parser.add_argument("--camera", type=int, default=0)
     parser.add_argument("--no-gui", action="store_true", help="PyBullet 창을 열지 않는다")
+    parser.add_argument("--classifier", choices=("baseline", "trained"), default="baseline",
+                        help="baseline: 기본 분류 + 거리 규칙, trained: 직접 학습한 모델")
+    parser.add_argument("--model", help="가중치 파일. 없으면 finetuned.pt, 그다음 hagrid.pt")
     parser.add_argument("--player", help="참가자 코드(P1 등). 주면 시도 결과를 CSV에 저장한다")
     parser.add_argument("--hand", choices=("left", "right"), help="실제로 쓰는 손. --player와 함께 쓴다")
     options = parser.parse_args()
@@ -217,9 +233,10 @@ def main():
     if not MODEL.is_file():
         raise SystemExit(f"모델 파일을 내려받아 이 위치에 두세요. {MODEL}")
     if options.check:
-        check()
+        check(options.classifier, options.model)
     else:
-        run(options.camera, not options.no_gui, options.player, options.hand or "-")
+        run(options.camera, not options.no_gui, options.player, options.hand or "-",
+            options.classifier, options.model)
 
 
 if __name__ == "__main__":

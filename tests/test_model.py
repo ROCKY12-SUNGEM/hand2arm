@@ -1,0 +1,156 @@
+"""모델, 학습, 파인튜닝, app 연결부 테스트. 저장소의 학습 결과 없이 작은 가짜 자료로 돈다.
+
+    .\\.venv\\Scripts\\python.exe tests\\test_model.py -v
+"""
+
+import contextlib
+import io
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+import torch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from control.follow import FollowController  # noqa: E402
+from test_follow import make_hand  # noqa: E402
+from vision import train as T  # noqa: E402
+from vision.classifier import TrainedClassifier  # noqa: E402
+from vision.hand_input import LABELS  # noqa: E402
+from vision.landmark_csv import append_rows, landmark_cells  # noqa: E402
+from vision.model import HandMLP, load_model, predict, save_model  # noqa: E402
+from vision.preprocess import normalize  # noqa: E402
+
+POSES = ("palm", "pinch", "fist")
+
+
+def rows(subject="P1", clips=3, hands=("left", "right"), labels=POSES):
+    rng, out = np.random.default_rng(0), []
+    for hand in hands:
+        for label in labels:
+            for clip in range(1, clips + 1):
+                for frame in range(8):
+                    xyz = make_hand(label) + rng.normal(0, 0.003, (21, 3))
+                    out.append({"subject": subject, "hand": hand, "label": label, "clip": clip,
+                                "frame": frame, "width": 640, "height": 480, "mp_gesture": "",
+                                "mp_score": "", "gap_ratio": "0.1", **landmark_cells(xyz)})
+    return out
+
+
+class Fixed(torch.nn.Module):
+    """항상 같은 라벨을 내는 모델."""
+
+    def __init__(self, label, logit=9.0):
+        super().__init__()
+        self.out = torch.zeros(1, 4)
+        self.out[0, LABELS.index(label)] = logit
+
+    def forward(self, x):
+        return self.out
+
+
+class ModelTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+
+    def test_save_load_same_output_and_format_check(self):
+        model = HandMLP((16,)).eval()
+        save_model(model, self.dir / "m.pt", {"data": "x"})
+        back, info = load_model(self.dir / "m.pt")
+        self.assertEqual(predict(model, make_hand("palm"), 640, 480),
+                         predict(back, make_hand("palm"), 640, 480))
+        self.assertEqual(info, {"data": "x"})
+        with mock.patch("vision.model.FORMAT", "other"), self.assertRaises(ValueError):
+            load_model(self.dir / "m.pt")
+
+    def test_augment_keeps_normalized_form(self):
+        x = torch.from_numpy(np.stack([normalize(make_hand(p), 640, 480) for p in POSES * 20]))
+        before = x.clone()
+        out = T.augment(x, torch.Generator().manual_seed(0)).reshape(-1, 21, 2)
+        self.assertTrue(torch.equal(x, before))
+        self.assertLess(out[:, 0].abs().max(), 1e-6)
+        torch.testing.assert_close(out.norm(dim=-1).amax(dim=1), torch.ones(60))
+
+    def test_open_pinch_moves_only_thumb_and_index(self):
+        x = torch.from_numpy(np.stack([normalize(make_hand("pinch"), 640, 480)] * 50))
+        before = x.clone()
+        out = T.open_pinch(x, 0.4, 0.8, torch.Generator().manual_seed(0)).reshape(-1, 21, 2)
+        self.assertTrue(torch.equal(x, before))
+        ratio = (out[:, 4] - out[:, 8]).norm(dim=1) / out[:, 9].norm(dim=1)
+        self.assertGreaterEqual(ratio.min(), 0.39)
+        self.assertLessEqual(ratio.max(), 0.81)
+        data = x, torch.full((50,), LABELS.index("pinch"))
+        bx, by = T.add_near_pinch(data, 0.5)
+        self.assertEqual((len(bx), int((by == LABELS.index("no_gesture")).sum())), (75, 25))
+
+    def test_fit_learns(self):
+        data = T.arrays(rows())
+        with contextlib.redirect_stdout(io.StringIO()):
+            _, score = T.fit(HandMLP((32,)), data, data, 30, 5e-3)
+        self.assertGreater(score, 0.74)  # 라벨 4종 중 3종만 있으므로 만점이 0.75
+
+    def test_split_by_clip_and_person(self):
+        train, val, new = T.split_collected(rows("P1") + rows("P2", clips=1), {"P1"})
+        self.assertEqual({r["clip"] for r in train}, {1, 2})
+        self.assertEqual({r["clip"] for r in val}, {3})
+        self.assertEqual({r["subject"] for r in new}, {"P2"})
+
+    def test_finetune_end_to_end_and_missing_label(self):
+        data, out = self.dir / "c.csv", self.dir / "f.pt"
+        save_model(HandMLP((16,)), self.dir / "h.pt")
+        append_rows(data, rows())
+        text = io.StringIO()
+        run = lambda: T.finetune({"P1"}, 2, data, self.dir / "h.pt", out)  # noqa: E731
+        with (contextlib.redirect_stdout(text),
+              mock.patch.object(T, "hagrid", lambda split: T.arrays(rows()))):
+            with self.assertRaises(SystemExit):       # no_gesture가 없다
+                run()
+            self.assertFalse(out.exists())
+            extra = rows("P2", labels=("palm",)) + rows(labels=("fist",))
+            for r in extra[-48:]:
+                r["label"] = "no_gesture"
+            append_rows(data, extra)
+            run()
+        self.assertIn("처음 보는 사람 / left", text.getvalue())
+        self.assertIn("기존 규칙", text.getvalue())
+        load_model(out)
+
+    def classifier(self, model):
+        save_model(HandMLP((16,)), self.dir / "m.pt")
+        c = TrainedClassifier(self.dir / "m.pt")
+        c.model = model
+        return c
+
+    def test_pinch_needs_model_and_distance(self):
+        c = self.classifier(Fixed("pinch"))
+        self.assertEqual(c.classify(make_hand("pinch"), 0, 640, 480).label, "pinch")
+        self.assertEqual(c.classify(make_hand("palm"), 0, 640, 480).label, "no_gesture")
+        c = self.classifier(Fixed("fist"))        # 손끝이 붙어 있어도 모델이 아니라면 핀치가 아니다
+        self.assertEqual(c.classify(make_hand("pinch"), 0, 640, 480).label, "fist")
+
+    def test_controller_uses_model_and_stops_when_unsure(self):
+        ctrl = FollowController(require_trained=True)
+        palm, pinch = self.classifier(Fixed("palm")), self.classifier(Fixed("pinch"))
+        weak = self.classifier(Fixed("pinch", 0.5))
+        actions, t = [], 0
+        for c, pose, n in ((palm, "palm", 5), (weak, "pinch", 20), (pinch, "pinch", 20)):
+            for _ in range(n):
+                t += 33
+                cmd = ctrl.step(c.classify(make_hand(pose), t, 640, 480, "Right"), t)
+                if c is weak:
+                    self.assertEqual((cmd.status, cmd.action), ("LOW SCORE", None))
+                actions += [cmd.action] if cmd.action else []
+        self.assertEqual(actions, ["grab"])
+        bad = palm.classify(np.zeros((21, 3)), t, 640, 480)
+        self.assertEqual(ctrl.step(bad, t).status, "UNCERTAIN")
+
+
+if __name__ == "__main__":
+    unittest.main()

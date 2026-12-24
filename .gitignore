@@ -21,6 +21,7 @@ models/*
 data/raw/
 data/private/
 data/derived/egocentric-xr-hand-gestures/
+data/derived/hagrid/
 
 # 비밀 정보
 .env

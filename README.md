@@ -8,7 +8,7 @@
 
 ## 현재 데모
 
-웹캠 앞에서 손바닥을 펴고 움직이면 PyBullet의 Franka Panda가 따라 움직이고, 핀치로 빨간 큐브를 집어 초록 구역에 놓을 수 있다. 손 모양 판정은 현재 MediaPipe 기본 분류기와 좌표 규칙을 사용한다. 직접 학습한 분류 모델은 구현 예정이다([아직 없는 것](#아직-없는-것)).
+웹캠 앞에서 손바닥을 펴고 움직이면 PyBullet의 Franka Panda가 따라 움직이고, 핀치로 빨간 큐브를 집어 초록 구역에 놓을 수 있다. 손 모양 판정은 MediaPipe 기본 분류기와 좌표 규칙(기본값), 또는 직접 학습한 MLP(`--classifier trained`)를 사용한다.
 
 ```
 웹캠 → MediaPipe(관절 21개) → hand_input.py ──HandFrame──▶ follow.py ──Command──▶ sim/robot.py (Panda)
@@ -28,9 +28,18 @@
 | `sim/robot.py` | PyBullet Panda 장면(큐브, 목표 구역)과 명령 실행. 화면 속도 → 손끝 목표 위치 → 역기구학, 집기·놓기 순서 진행, 큐브 높이로 잡음 판정 |
 | `sim/sim_keyboard.py` | 카메라 없이 방향키·Space로 큐브 운반 시험 (손 추종과 같은 명령 형식) |
 | `sim/tasks.py` | 집기·운반 자동 판정, 시도별 CSV 기록과 요약 |
+| `vision/collect.py` | 웹캠으로 라벨별 손 좌표 수집 (영상은 저장하지 않음) |
+| `vision/landmark_csv.py` | 직접 수집한 자료와 공개 자료가 함께 쓰는 CSV 형식 |
+| `vision/preprocess.py` | 좌표 정규화: 픽셀 변환 → 손목 원점 → 손 크기로 나눔 → 42개. 학습과 실시간이 함께 사용 |
+| `vision/model.py`, `vision/train.py` | 분류 MLP(42 → 128 → 64 → 4)와 사전학습·파인튜닝·평가 |
+| `vision/classifier.py` | 학습한 모델을 `app.py`에 연결. 손끝이 떨어져 있으면 핀치를 받지 않는 보조 검사 포함 |
+| `experiments/convert_hagrid.py` | [HaGRIDv2](https://github.com/hukenovs/hagrid) 손 좌표를 우리 라벨 4종의 CSV로 변환 |
 | `tests/test_follow.py` | 웹캠 없이 도는 단위 테스트 (안전 규칙 24개) |
 | `tests/test_sim.py` | 창 없이(DIRECT) 도는 시뮬레이터 테스트 (이동 방향, 경계, 운반, 제어기 연결 9개) |
 | `tests/test_tasks.py` | 판정 규칙, 기록 저장, 실제 운반 판정 테스트 14개 |
+| `tests/test_data.py` | 좌표 수집, CSV 저장, HaGRID 변환 테스트 7개 |
+| `tests/test_model.py` | 모델 저장, 학습, 파인튜닝, 제어 연결 테스트 8개 |
+| `tests/test_preprocess.py` | 정규화 테스트 7개 (위치·거리·화면 비율이 달라도 같은 결과) |
 | `experiments/` | 공개 XR 손 제스처 데이터([travis-moore/egocentric-xr-hand-gestures](https://huggingface.co/datasets/travis-moore/egocentric-xr-hand-gestures), CC BY 4.0) 분석 스크립트. 데이터는 저장소에 없으며 따로 내려받는다 |
 | `check_env.py` | 카메라와 GUI 없이 설치 상태 검사 |
 
@@ -84,6 +93,10 @@ VS Code에서는 `Hand2Arm` 폴더를 열고 **Python: Select Interpreter**에�
 .\.venv\Scripts\python.exe tests\test_follow.py -v           # 인식 규칙·추종 제어 테스트 24개
 .\.venv\Scripts\python.exe tests\test_sim.py -v              # 시뮬레이터 테스트 9개 (창 없음)
 .\.venv\Scripts\python.exe tests\test_tasks.py -v            # 운반 판정·기록 테스트 14개
+.\.venv\Scripts\python.exe tests\test_data.py -v             # 수집·변환 테스트 7개
+.\.venv\Scripts\python.exe tests\test_preprocess.py -v       # 정규화 테스트 7개
+.\.venv\Scripts\python.exe tests\test_model.py -v            # 모델·학습 테스트 8개
+.\.venv\Scripts\python.exe vision\collect.py --check          # 수집 검사: 빈 화면 → 표본 0개
 .\.venv\Scripts\python.exe vision\landmark_demo.py --check    # 모델 검사: 빈 화면 → STOP
 .\.venv\Scripts\python.exe app.py --check                     # 통합 검사: 빈 화면 → 로봇 정지
 ```
@@ -106,6 +119,31 @@ VS Code에서는 `Hand2Arm` 폴더를 열고 **Python: Select Interpreter**에�
 ```
 
 `Enter`를 누르면 장면이 초기화되고 60초가 시작된다. 큐브를 5cm 이상 들어 1초 유지한 뒤, 구역에 놓고 그리퍼가 빠진 다음 **큐브 전체**가 2초 머물면 성공이다. 측정 중 `R`이나 `Q`는 실패 1회로 남고, 일시정지해도 60초는 계속 흐른다. 기록은 `data/private/trials.csv`에 저장되며 커밋되지 않는다. 이름 대신 `P1` 같은 참가자 코드만 받는다.
+
+### 학습용 좌표 모으기
+
+```powershell
+.\.venv\Scripts\python.exe vision\collect.py --player P1 --hand right  # 직접 수집
+.\.venv\Scripts\python.exe -m experiments.convert_hagrid              # 공개 자료 변환 (인터넷 필요)
+```
+
+수집할 때는 `1`~`4`로 라벨을 고르고 `Space`를 누른다. 2초 준비 후 5초 동안 25개를 모으며, `S`로 저장하고 `D`로 버린다. 손마다 라벨별 3구간을 권장한다. 결과는 각각 `data/private/landmarks.csv`와 `data/derived/hagrid/landmarks.csv`에 저장되고 커밋되지 않는다.
+
+- 좌표는 정규화하지 않은 원본(0~1)이다. 거리를 재기 전에 `width`, `height`를 곱해야 한다.
+- HaGRID에는 z가 없어 빈칸이다. 두 자료를 함께 쓰려면 x, y만 사용한다.
+- 직접 수집한 영상은 좌우 반전 후 인식한 좌표이고, HaGRID는 반전하지 않은 사진이다.
+- HaGRID는 CC BY-SA 4.0을 고친 [자체 라이선스](https://github.com/hukenovs/hagrid/blob/master/license/en_us.pdf)를 쓴다. 가공한 자료를 공개하려면 출처 표시와 동일 조건 공유가 필요하다.
+
+### 모델 학습과 사용
+
+```powershell
+.\.venv\Scripts\python.exe vision\train.py pretrain        # HaGRID 사전학습 → models/hagrid.pt
+.\.venv\Scripts\python.exe vision\train.py finetune        # 직접 수집한 자료로 이어 학습 → models/finetuned.pt
+.\.venv\Scripts\python.exe vision\train.py test            # HaGRID test 평가
+.\.venv\Scripts\python.exe app.py --classifier trained     # finetuned.pt가 있으면 그것을, 없으면 hagrid.pt를 사용
+```
+
+HaGRID test(1,600개, 학습에 없는 사람)에서 macro F1은 0.992다. 정면 손 사진에서 잰 값이며 웹캠 성능이 아니다. 옆으로 돌린 핀치는 거의 인식하지 못한다. 가중치는 저장소에 없으므로 각자 학습해서 만든다.
 
 ### 손 조작 (②, ④)
 
@@ -149,8 +187,7 @@ PyBullet 창은 한 번 클릭해야 키를 받는다. 카메라는 Ctrl + 왼�
 
 | 항목 | 내용 |
 |---|---|
-| 직접 학습한 분류 모델 | 좌표 수집 → 전처리 → PyTorch MLP 학습 → 사람 단위 평가 → `app.py` 연결. 연결부(`hand_input.from_trained`, `FollowController(require_trained=True)`)만 준비됨 |
-| 좌표 수집 도구 | `vision/collect.py` (원본 영상은 저장하지 않음) |
+| 웹캠 인식 정확도 | 웹캠에서 큐브 운반은 확인했지만 손별 인식 정확도는 측정 전. 현재 모델은 HaGRID 사진으로만 학습했고, 파인튜닝은 인식이 부족할 때만 한다 |
 | 이동·정지 판정 | 지정점 이동과 정지 거리의 자동 판정. 집기·운반 판정은 `sim/tasks.py`에 있음 |
 | 조정값 확정 | 핀치 기준, 속도, 집기 시간 등은 시작값이다. 각 파일 상단 상수에 모여 있다 |
 | 위치 필터 | 손 떨림을 줄이는 One Euro 필터 비교 |
