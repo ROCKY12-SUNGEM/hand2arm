@@ -60,7 +60,7 @@ class HandInputTest(unittest.TestCase):
     def test_message_fields(self):
         f = frame("palm", 5)
         self.assertEqual(set(f.to_dict()), {"t_ms", "detected", "handedness", "label", "source",
-                                            "score", "valid", "palm_xy", "pinch_ratio"})
+                                            "score", "valid", "palm_xy", "pinch_ratio", "gesture"})
         self.assertAlmostEqual(f.palm_xy[0], 0.52)
 
     def test_trained_rejects_unknown_label(self):

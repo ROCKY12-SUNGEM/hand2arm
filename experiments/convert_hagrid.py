@@ -1,6 +1,7 @@
 """HaGRIDv2 손 좌표에서 필요한 만큼만 골라 우리 CSV 형식으로 바꾼다. 사진은 저장하지 않는다.
 
-    .\\.venv\\Scripts\\python.exe -m experiments.convert_hagrid
+    .\\.venv\\Scripts\\python.exe -m experiments.convert_hagrid              # 조작용 라벨 4종
+    .\\.venv\\Scripts\\python.exe -m experiments.convert_hagrid --gestures   # 이름만 알아볼 추가 제스처
 
 원본 주석에는 사진 크기가 없는데 세로·가로 사진이 섞여 있다. 크기를 모르면 손이 찌그러지므로
 고른 사진마다 zip 안의 JPEG 앞부분만 읽어 실제 가로·세로를 구한다.
@@ -28,12 +29,13 @@ from urllib.parse import urlsplit
 
 import numpy as np
 
-from vision.hand_input import pinch_ratio
+from vision.hand_input import GESTURES, pinch_ratio
 from vision.landmark_csv import append_rows, landmark_cells
 
 ROOT = Path(__file__).resolve().parents[1]
 RAW = ROOT / "data" / "raw" / "hagrid"
 OUT = ROOT / "data" / "derived" / "hagrid" / "landmarks.csv"
+GESTURES_OUT = OUT.with_name("gestures.csv")
 BASE = "https://rndml-team-cv.obs.ru-moscow-1.hc.sbercloud.ru/datasets/"
 ANNOTATIONS = BASE + "hagrid_v2/annotations_with_landmarks/annotations.zip"
 V1_IMAGES = BASE + "hagrid/hagrid_dataset_new_554800/hagrid_dataset/{}.zip"
@@ -192,16 +194,21 @@ def find_sizes(name, images):
 
 def main():
     parser = argparse.ArgumentParser(description="HaGRIDv2 좌표 변환")
-    parser.add_argument("--train", type=int, default=2000, help="라벨당 학습 표본 수")
-    parser.add_argument("--val", type=int, default=400, help="라벨당 검증 표본 수")
-    parser.add_argument("--test", type=int, default=400, help="라벨당 평가 표본 수")
+    parser.add_argument("--train", type=int, help="라벨당 학습 표본 수 (기본 2000, --gestures는 1000)")
+    parser.add_argument("--val", type=int, help="라벨당 검증 표본 수 (기본 학습의 1/5)")
+    parser.add_argument("--test", type=int, help="라벨당 평가 표본 수 (기본 학습의 1/5)")
+    parser.add_argument("--gestures", action="store_true",
+                        help="추가 제스처를 landmarks.csv와 별도의 gestures.csv로 변환")
     options = parser.parse_args()
-    counts = {"train": options.train, "val": options.val, "test": options.test}
+    sources = {name: (name,) for name in GESTURES} if options.gestures else SOURCES
+    out = GESTURES_OUT if options.gestures else OUT
+    train = options.train or (1000 if options.gestures else 2000)
+    counts = {"train": train, "val": options.val or train // 5, "test": options.test or train // 5}
     start = perf_counter()
     RAW.mkdir(parents=True, exist_ok=True)
 
     names = open_zip(ANNOTATIONS).namelist()
-    jobs = [(split, label, name) for split in counts for label, group in SOURCES.items()
+    jobs = [(split, label, name) for split in counts for label, group in sources.items()
             for name in group]
     with ThreadPoolExecutor(3) as pool:  # 내려받기만 동시에 한다
         list(pool.map(lambda j: load_annotation(names, j[0], j[2]) and None, jobs))
@@ -209,14 +216,19 @@ def main():
 
     chosen = {}
     for split, label, name in jobs:
-        n = counts[split] // len(SOURCES[label])
+        n = counts[split] // len(sources[label])
         rng = random.Random(f"{split}/{name}")  # 다시 실행해도 같은 표본
         chosen[split, label, name] = pick(load_annotation(names, split, name), name, n, rng)
 
     rows, lost = [], 0
-    for name in dict.fromkeys(j[2] for j in jobs):
-        mine = {k: v for k, v in chosen.items() if k[2] == name}
-        sizes = find_sizes(name, [i for v in mine.values() for i, _, _ in v])
+    groups = {name: {k: v for k, v in chosen.items() if k[2] == name}
+              for name in dict.fromkeys(j[2] for j in jobs)}
+    with ThreadPoolExecutor(3) as pool:  # 클래스마다 zip과 크기 파일이 달라 동시에 받아도 섞이지 않는다
+        found = pool.map(lambda g: find_sizes(g[0], [i for v in g[1].values() for i, _, _ in v]),
+                         groups.items())
+        all_sizes = dict(zip(groups, found))
+    for name, mine in groups.items():
+        sizes = all_sizes[name]
         for (split, label, _), items in mine.items():
             for image, user, points in items:
                 if image not in sizes:
@@ -232,12 +244,12 @@ def main():
         print(f"{name:12s} {sum(map(len, mine.values())):5d}장  {perf_counter() - start:.0f}초",
               flush=True)
 
-    part = OUT.with_suffix(".part")
+    part = out.with_suffix(".part")
     part.unlink(missing_ok=True)
     append_rows(part, rows)
-    part.replace(OUT)
+    part.replace(out)
 
-    print(f"\n{len(rows)}행 저장, 사진 크기를 못 읽어 뺀 표본 {lost}개: {OUT}")
+    print(f"\n{len(rows)}행 저장, 사진 크기를 못 읽어 뺀 표본 {lost}개: {out}")
     people = {s: {r["subject"] for r in rows if r["split"] == s} for s in counts}
     print("사람 수 " + ", ".join(f"{s} {len(p)}" for s, p in people.items()))
     print("나눔 사이에 겹치는 사람",

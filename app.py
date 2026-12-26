@@ -43,7 +43,7 @@ def draw_panel(height, msg, cmd, st, deliveries, paused, trial=""):
     if msg.detected:
         score = "-" if msg.score is None else f"{msg.score:.0%}"
         ratio = "-" if msg.pinch_ratio is None else f"{msg.pinch_ratio:.2f}"
-        text(62, f"Label  {msg.label}   score {score}")
+        text(62, f"Label  {msg.gesture or msg.label}   score {score}")
         text(88, f"Hand   {msg.handedness}   ratio 4-8 {ratio}")
     else:
         text(62, "NO HAND", ORANGE)
@@ -219,7 +219,8 @@ def main():
     parser.add_argument("--no-gui", action="store_true", help="PyBullet 창을 열지 않는다")
     parser.add_argument("--classifier", choices=("baseline", "trained"), default="baseline",
                         help="baseline: 기본 분류 + 거리 규칙, trained: 직접 학습한 모델")
-    parser.add_argument("--model", help="가중치 파일. 없으면 finetuned.pt, 그다음 hagrid.pt")
+    parser.add_argument("--model", help="가중치 파일. 없으면 finetuned.pt, 그다음 hagrid.pt. "
+                                         "models\\gestures.pt는 추가 제스처의 이름도 표시한다")
     parser.add_argument("--player", help="참가자 코드(P1 등). 주면 시도 결과를 CSV에 저장한다")
     parser.add_argument("--hand", choices=("left", "right"), help="실제로 쓰는 손. --player와 함께 쓴다")
     options = parser.parse_args()

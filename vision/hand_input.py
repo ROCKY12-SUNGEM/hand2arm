@@ -10,6 +10,8 @@ from dataclasses import asdict, dataclass
 import numpy as np
 
 LABELS = ("palm", "pinch", "fist", "no_gesture")
+# 이름만 알아보는 제스처(HaGRID 이름). 로봇 동작은 없고, 제어에는 no_gesture(정지)로 전달한다.
+GESTURES = ("peace", "like", "dislike", "one", "three", "rock", "call")
 
 # 기본 방식의 시작값. 웹캠 예비 시험 뒤 조정한다.
 MIN_SCORE = 0.60       # 기본 분류 점수 하한 (landmark_demo.py와 같은 시작값)
@@ -32,6 +34,7 @@ class HandFrame:
     valid: bool = False                    # 이 방식의 판정을 믿어도 되는지
     palm_xy: tuple[float, float] | None = None  # 화면 기준 0~1, 오른쪽 +x, 아래 +y
     pinch_ratio: float | None = None
+    gesture: str | None = None             # GESTURES 중 하나. 화면 표시용이며 제어에는 쓰지 않는다
 
     def to_dict(self):
         return asdict(self)

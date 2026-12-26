@@ -21,9 +21,9 @@ from control.follow import FollowController  # noqa: E402
 from test_follow import make_hand  # noqa: E402
 from vision import train as T  # noqa: E402
 from vision.classifier import TrainedClassifier  # noqa: E402
-from vision.hand_input import LABELS  # noqa: E402
+from vision.hand_input import GESTURES, LABELS  # noqa: E402
 from vision.landmark_csv import append_rows, landmark_cells  # noqa: E402
-from vision.model import HandMLP, load_model, predict, save_model  # noqa: E402
+from vision.model import ALL_LABELS, HandMLP, load_model, predict, save_model  # noqa: E402
 from vision.preprocess import normalize  # noqa: E402
 
 POSES = ("palm", "pinch", "fist")
@@ -45,10 +45,11 @@ def rows(subject="P1", clips=3, hands=("left", "right"), labels=POSES):
 class Fixed(torch.nn.Module):
     """항상 같은 라벨을 내는 모델."""
 
-    def __init__(self, label, logit=9.0):
+    def __init__(self, label, logit=9.0, labels=LABELS):
         super().__init__()
-        self.out = torch.zeros(1, 4)
-        self.out[0, LABELS.index(label)] = logit
+        self.labels = labels
+        self.out = torch.zeros(1, len(labels))
+        self.out[0, labels.index(label)] = logit
 
     def forward(self, x):
         return self.out
@@ -122,6 +123,45 @@ class ModelTest(unittest.TestCase):
         self.assertIn("기존 규칙", text.getvalue())
         load_model(out)
 
+    def run_webcam(self):
+        text = io.StringIO()
+        with contextlib.redirect_stdout(text):
+            T.webcam(self.dir / "c.csv", self.dir / "h.pt", self.dir / "f.pt")
+        return text.getvalue()
+
+    def test_webcam_reports_each_hand_and_missed_frames(self):
+        save_model(HandMLP((16,)), self.dir / "h.pt")
+        with self.assertRaises(SystemExit):           # 수집한 자료가 없다
+            self.run_webcam()
+        append_rows(self.dir / "c.csv", rows(clips=1))  # 구간마다 25칸 중 8개만 있다
+        before = (self.dir / "c.csv").read_bytes()
+        text = self.run_webcam()
+        for hand in ("left", "right"):
+            self.assertIn(f"P1 / {hand}: 24개, 구간 3개, 손 미검출 51/75 (68.0%)", text)
+        self.assertIn("no_gesture 자료가 없어", text)
+        self.assertIn("기본 방식: macro F1 0.7500", text)  # 있는 3종을 모두 맞히면 0.75
+        self.assertIn("pinch#1", text)
+        self.assertEqual((self.dir / "c.csv").read_bytes(), before)
+        self.assertFalse((self.dir / "f.pt").exists())
+
+    def test_webcam_skips_model_trained_on_same_person(self):
+        save_model(HandMLP((16,)), self.dir / "h.pt", {"data": "hagrid"})
+        save_model(HandMLP((16,)), self.dir / "f.pt", {"data": "hagrid+P1"})
+        append_rows(self.dir / "c.csv", rows("P1", clips=1) + rows("P2", clips=1))
+        p1, p2 = self.run_webcam().split("== P2 / left")
+        self.assertIn("f: P1의 자료로 학습한 모델이라", p1)
+        self.assertNotIn("f 앱 판정", p1)
+        self.assertIn("f 앱 판정", p2)
+
+    def test_app_predictions_use_distance_and_score(self):
+        near = rows(hands=("left",), labels=("pinch",), clips=1)
+        far = rows(hands=("left",), labels=("palm",), clips=1)
+        name = lambda c, r: {LABELS[i] for i in T.app_predictions(c, r)}  # noqa: E731
+        sure, weak = self.classifier(Fixed("pinch")), self.classifier(Fixed("pinch", 0.5))
+        self.assertEqual(name(sure, near), {"pinch"})
+        self.assertEqual(name(sure, far), {"no_gesture"})   # 손끝이 떨어져 있다
+        self.assertEqual(name(weak, near), {"no_gesture"})  # 점수가 낮으면 앱이 멈춘다
+
     def classifier(self, model):
         save_model(HandMLP((16,)), self.dir / "m.pt")
         c = TrainedClassifier(self.dir / "m.pt")
@@ -134,6 +174,34 @@ class ModelTest(unittest.TestCase):
         self.assertEqual(c.classify(make_hand("palm"), 0, 640, 480).label, "no_gesture")
         c = self.classifier(Fixed("fist"))        # 손끝이 붙어 있어도 모델이 아니라면 핀치가 아니다
         self.assertEqual(c.classify(make_hand("pinch"), 0, 640, 480).label, "fist")
+
+    def test_extra_gestures_are_named_but_only_stop_robot(self):
+        self.assertEqual(ALL_LABELS[:4], LABELS)      # 조작용 라벨의 번호는 바뀌지 않는다
+        ctrl, t = FollowController(require_trained=True), 0
+        palm = self.classifier(Fixed("palm", labels=ALL_LABELS))
+        for name in GESTURES:
+            c = self.classifier(Fixed(name, labels=ALL_LABELS))
+            for source, pose in ((palm, "palm"), (c, "pinch"), (c, "palm")):
+                for _ in range(15):
+                    t += 33
+                    msg = source.classify(make_hand(pose), t, 640, 480, "Right")
+                    cmd = ctrl.step(msg, t)
+                    self.assertIsNone(cmd.action)
+                if source is c:
+                    self.assertEqual((msg.label, msg.gesture), ("no_gesture", name))
+                    self.assertTrue(cmd.stop)
+                    self.assertEqual((cmd.vx, cmd.vy), (0, 0))
+
+    def test_gesture_model_save_load(self):
+        save_model(HandMLP((16,), labels=ALL_LABELS), self.dir / "g.pt")
+        model, _ = load_model(self.dir / "g.pt")
+        self.assertEqual(model.labels, ALL_LABELS)
+        data = torch.load(self.dir / "g.pt", weights_only=True)
+        data["labels"] = data["labels"][::-1]         # 순서가 다르면 뜻이 달라지므로 막는다
+        torch.save(data, self.dir / "g.pt")
+        with self.assertRaises(ValueError):
+            load_model(self.dir / "g.pt")
+        self.assertEqual(T.to_control([0, 1, 2, 3, 4, 10]).tolist(), [0, 1, 2, 3, 3, 3])
 
     def test_controller_uses_model_and_stops_when_unsure(self):
         ctrl = FollowController(require_trained=True)

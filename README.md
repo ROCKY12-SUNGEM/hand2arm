@@ -38,7 +38,7 @@
 | `tests/test_sim.py` | 창 없이(DIRECT) 도는 시뮬레이터 테스트 (이동 방향, 경계, 운반, 제어기 연결 9개) |
 | `tests/test_tasks.py` | 판정 규칙, 기록 저장, 실제 운반 판정 테스트 14개 |
 | `tests/test_data.py` | 좌표 수집, CSV 저장, HaGRID 변환 테스트 7개 |
-| `tests/test_model.py` | 모델 저장, 학습, 파인튜닝, 제어 연결 테스트 8개 |
+| `tests/test_model.py` | 모델 저장, 학습, 파인튜닝, 웹캠 평가, 추가 제스처, 제어 연결 테스트 13개 |
 | `tests/test_preprocess.py` | 정규화 테스트 7개 (위치·거리·화면 비율이 달라도 같은 결과) |
 | `experiments/` | 공개 XR 손 제스처 데이터([travis-moore/egocentric-xr-hand-gestures](https://huggingface.co/datasets/travis-moore/egocentric-xr-hand-gestures), CC BY 4.0) 분석 스크립트. 데이터는 저장소에 없으며 따로 내려받는다 |
 | `check_env.py` | 카메라와 GUI 없이 설치 상태 검사 |
@@ -95,7 +95,7 @@ VS Code에서는 `Hand2Arm` 폴더를 열고 **Python: Select Interpreter**에�
 .\.venv\Scripts\python.exe tests\test_tasks.py -v            # 운반 판정·기록 테스트 14개
 .\.venv\Scripts\python.exe tests\test_data.py -v             # 수집·변환 테스트 7개
 .\.venv\Scripts\python.exe tests\test_preprocess.py -v       # 정규화 테스트 7개
-.\.venv\Scripts\python.exe tests\test_model.py -v            # 모델·학습 테스트 8개
+.\.venv\Scripts\python.exe tests\test_model.py -v            # 모델·학습·평가 테스트 13개
 .\.venv\Scripts\python.exe vision\collect.py --check          # 수집 검사: 빈 화면 → 표본 0개
 .\.venv\Scripts\python.exe vision\landmark_demo.py --check    # 모델 검사: 빈 화면 → STOP
 .\.venv\Scripts\python.exe app.py --check                     # 통합 검사: 빈 화면 → 로봇 정지
@@ -140,10 +140,21 @@ VS Code에서는 `Hand2Arm` 폴더를 열고 **Python: Select Interpreter**에�
 .\.venv\Scripts\python.exe vision\train.py pretrain        # HaGRID 사전학습 → models/hagrid.pt
 .\.venv\Scripts\python.exe vision\train.py finetune        # 직접 수집한 자료로 이어 학습 → models/finetuned.pt
 .\.venv\Scripts\python.exe vision\train.py test            # HaGRID test 평가
+.\.venv\Scripts\python.exe vision\train.py webcam          # 직접 수집한 좌표로 손별 평가 (학습하지 않음)
 .\.venv\Scripts\python.exe app.py --classifier trained     # finetuned.pt가 있으면 그것을, 없으면 hagrid.pt를 사용
 ```
 
+`webcam`은 기본 방식, 학습 모델, `app.py`의 최종 판정(손끝 거리와 점수 검사 포함)을 손별로 비교하고 손 미검출률을 따로 보여 준다. 손이 한 번도 잡히지 않은 구간은 저장되지 않으므로 미검출률에 들어가지 않는다.
+
 HaGRID test(1,600개, 학습에 없는 사람)에서 macro F1은 0.992다. 정면 손 사진에서 잰 값이며 웹캠 성능이 아니다. 옆으로 돌린 핀치는 거의 인식하지 못한다. 가중치는 저장소에 없으므로 각자 학습해서 만든다.
+
+**추가 제스처 모델(선택)** — 조작용 4종에 브이(`peace`), 엄지 위(`like`), 엄지 아래(`dislike`), 검지(`one`), 세 손가락(`three`), 락(`rock`), 전화(`call`)를 더한 11종을 구분한다. 추가 7종은 화면에 이름만 표시하고 **로봇은 정지**한다. HaGRID test(2,720개) macro F1은 0.987이며 웹캠에서는 아직 확인하지 않았다.
+
+```powershell
+.\.venv\Scripts\python.exe -m experiments.convert_hagrid --gestures               # 추가 제스처 좌표 변환 (인터넷 필요)
+.\.venv\Scripts\python.exe vision\train.py gestures                               # → models/gestures.pt
+.\.venv\Scripts\python.exe app.py --classifier trained --model models\gestures.pt
+```
 
 ### 손 조작 (②, ④)
 

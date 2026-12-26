@@ -1,8 +1,10 @@
 """손 모양 분류기 학습과 평가.
 
     .\\.venv\\Scripts\\python.exe vision\\train.py pretrain            # HaGRID로 사전학습 → models/hagrid.pt
+    .\\.venv\\Scripts\\python.exe vision\\train.py gestures            # 추가 제스처까지 11종 학습 → models/gestures.pt
     .\\.venv\\Scripts\\python.exe vision\\train.py finetune            # 내 웹캠 데이터로 이어 학습 → models/finetuned.pt
     .\\.venv\\Scripts\\python.exe vision\\train.py test                # 저장한 모델을 HaGRID test로 최종 평가
+    .\\.venv\\Scripts\\python.exe vision\\train.py webcam              # collect.py로 모은 좌표로 손별 평가 (학습하지 않음)
 
 나누는 기준
   HaGRID   : 배포된 train/val/test (사람이 겹치지 않음). 설정은 val로만 고르고 test는 마지막에 본다.
@@ -24,13 +26,17 @@ sys.path.insert(0, str(ROOT))
 
 from sklearn.metrics import confusion_matrix, f1_score  # noqa: E402
 
-from vision.classifier import FINETUNED, PRETRAINED  # noqa: E402
-from vision.hand_input import LABELS, baseline_label  # noqa: E402
+from control.follow import MIN_SCORE  # noqa: E402
+from vision.classifier import FINETUNED, PRETRAINED, TrainedClassifier  # noqa: E402
+from vision.collect import SAMPLES  # noqa: E402
+from vision.hand_input import GESTURES, LABELS, baseline_label  # noqa: E402
 from vision.landmark_csv import read_rows  # noqa: E402
-from vision.model import HandMLP, load_model, save_model  # noqa: E402
+from vision.model import ALL_LABELS, HandMLP, load_model, save_model  # noqa: E402
 from vision.preprocess import normalize  # noqa: E402
 
 HAGRID = ROOT / "data" / "derived" / "hagrid" / "landmarks.csv"
+HAGRID_GESTURES = HAGRID.with_name("gestures.csv")
+GESTURE_MODEL = ROOT / "models" / "gestures.pt"
 COLLECTED = ROOT / "data" / "private" / "landmarks.csv"
 CLEAN_PINCH = 0.30  # HaGRID ok 중 손끝이 이보다 떨어진 표본은 라벨과 맞지 않아 학습에서만 뺀다
 NEAR_PINCH = (0.40, 0.80)  # 합성한 '핀치 직전' 손의 손끝 간격 ÷ 손 크기
@@ -46,7 +52,7 @@ def arrays(rows):
         return torch.empty(0, 42), torch.empty(0, dtype=torch.long)
     x = normalize(points(rows), np.array([int(r["width"]) for r in rows]),
                   np.array([int(r["height"]) for r in rows]))
-    return torch.from_numpy(x), torch.tensor([LABELS.index(r["label"]) for r in rows])
+    return torch.from_numpy(x), torch.tensor([ALL_LABELS.index(r["label"]) for r in rows])
 
 
 def augment(x, generator, max_degree=30.0, noise=0.01):
@@ -91,8 +97,8 @@ def predict_all(model, x):
     return model(x).argmax(dim=1)
 
 
-def macro_f1(y, pred):
-    return f1_score(y, pred, average="macro", labels=range(len(LABELS)), zero_division=0)
+def macro_f1(y, pred, labels=LABELS):
+    return f1_score(y, pred, average="macro", labels=range(len(labels)), zero_division=0)
 
 
 def fit(model, train, val, epochs, lr, seed=0, batch=128):
@@ -103,7 +109,7 @@ def fit(model, train, val, epochs, lr, seed=0, batch=128):
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-3)
     schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, epochs)
     loss_fn = nn.CrossEntropyLoss(label_smoothing=0.05)
-    best, best_state = macro_f1(val[1], predict_all(model, val[0])), copy.deepcopy(model.state_dict())
+    best, best_state = macro_f1(val[1], predict_all(model, val[0]), model.labels), copy.deepcopy(model.state_dict())
     for _ in range(epochs):
         model.train()
         for idx in torch.randperm(len(x), generator=g).split(batch):
@@ -111,22 +117,22 @@ def fit(model, train, val, epochs, lr, seed=0, batch=128):
             loss_fn(model(augment(x[idx], g)), y[idx]).backward()
             optimizer.step()
         schedule.step()
-        score = macro_f1(val[1], predict_all(model, val[0]))
+        score = macro_f1(val[1], predict_all(model, val[0]), model.labels)
         if score > best:
             best, best_state = score, copy.deepcopy(model.state_dict())
     model.load_state_dict(best_state)
     return model.eval(), best
 
 
-def report(name, y, pred):
+def report(name, y, pred, labels=LABELS):
     """macro F1, 혼동행렬, 조작에 중요한 핀치 오류."""
     y, pred = np.asarray(y), np.asarray(pred)
     pinch = LABELS.index("pinch")
-    print(f"{name}: macro F1 {macro_f1(y, pred):.4f}  "
+    print(f"{name}: macro F1 {macro_f1(y, pred, labels):.4f}  "
           f"핀치 놓침 {int(((y == pinch) & (pred != pinch)).sum())}/{int((y == pinch).sum())}  "
           f"핀치 오인식 {int(((y != pinch) & (pred == pinch)).sum())}/{int((y != pinch).sum())}")
-    print("  정답＼예측 " + " ".join(f"{k:>10s}" for k in LABELS))
-    for k, row in zip(LABELS, confusion_matrix(y, pred, labels=range(len(LABELS)))):
+    print("  정답＼예측 " + " ".join(f"{k:>10s}" for k in labels))
+    for k, row in zip(labels, confusion_matrix(y, pred, labels=range(len(labels)))):
         print(f"  {k:10s} " + " ".join(f"{v:10d}" for v in row))
 
 
@@ -161,10 +167,10 @@ def add_near_pinch(data, part, seed=0):
 
 def train_once(job):
     """프로세스 하나가 맡는 학습 한 번."""
-    hidden, seed, train, val, epochs = job
+    hidden, seed, train, val, epochs, labels = job
     torch.set_num_threads(2)
     torch.manual_seed(seed)
-    model, score = fit(HandMLP(hidden), train, val, epochs, 2e-3, seed)
+    model, score = fit(HandMLP(hidden, labels=labels), train, val, epochs, 2e-3, seed)
     return hidden, score, model.state_dict()
 
 
@@ -182,7 +188,7 @@ def pretrain(epochs, seeds):
     train, plain_val = add_near_pinch(hagrid("train", clean=True), 0.5), hagrid("val")
     val = add_near_pinch(plain_val, 0.5, seed=1)  # 두 종류의 손을 모두 잘 보는 모델을 고른다
     print(f"학습 {len(train[0])}개, 검증 {len(val[0])}개 (핀치 직전 합성 포함)")
-    jobs = [(hidden, seed, train, val, epochs) for hidden in ((128, 64), (32,)) for seed in range(seeds)]
+    jobs = [(hidden, seed, train, val, epochs, LABELS) for hidden in ((128, 64), (32,)) for seed in range(seeds)]
     with ProcessPoolExecutor(min(3, len(jobs))) as pool:
         runs = list(pool.map(train_once, jobs))
     mean = {}
@@ -197,6 +203,57 @@ def pretrain(epochs, seeds):
     report_hagrid(f"HaGRID val, 은닉층 {hidden}", model.eval(), plain_val)
     save_model(model, PRETRAINED, {"data": "hagrid"})
     print(f"저장: {PRETRAINED}")
+
+
+def gesture_rows(split):
+    """추가 제스처까지 11종. landmarks.csv에서 no_gesture로 묶었던 같은 모양은 빼서 정답이 엇갈리지 않게 한다."""
+    extra = [r for r in read_rows(HAGRID_GESTURES) if r["split"] == split]
+    if not extra:
+        raise SystemExit("추가 제스처 자료가 없습니다. "
+                         "python -m experiments.convert_hagrid --gestures를 먼저 실행하세요.")
+    base = [r for r in read_rows(HAGRID) if r["split"] == split and r["raw_label"] not in GESTURES]
+    if split == "train":
+        base = [r for r in base if r["label"] != "pinch" or float(r["gap_ratio"]) <= CLEAN_PINCH]
+    return base + extra
+
+
+def to_control(pred):
+    """11종 판정 → 제어가 받는 4종. 추가 제스처는 모두 no_gesture(정지)다."""
+    pred = np.asarray(pred)
+    return np.where(pred < len(LABELS), pred, LABELS.index("no_gesture"))
+
+
+def train_gestures(epochs, seeds):
+    """기존 모델은 그대로 두고 11종 모델을 따로 만든다."""
+    train = add_near_pinch(arrays(gesture_rows("train")), 0.5)
+    val = add_near_pinch(arrays(gesture_rows("val")), 0.5, seed=1)
+    print(f"학습 {len(train[0])}개, 검증 {len(val[0])}개, 라벨 {len(ALL_LABELS)}종")
+    jobs = [((128, 64), seed, train, val, epochs, ALL_LABELS) for seed in range(seeds)]
+    with ProcessPoolExecutor(min(3, len(jobs))) as pool:
+        runs = list(pool.map(train_once, jobs))
+    print("val macro F1 " + " ".join(f"{s:.4f}" for _, s, _ in runs))
+    hidden, _, state = max(runs, key=lambda r: r[1])
+    model = HandMLP(hidden, labels=ALL_LABELS)
+    model.load_state_dict(state)
+    save_model(model, GESTURE_MODEL, {"data": "hagrid"})
+    print(f"저장: {GESTURE_MODEL}")
+
+
+def test_gestures(model):
+    """11종 점수와, 조작용 4종만 볼 때 기존 모델보다 나빠졌는지."""
+    x, y = arrays(gesture_rows("test"))
+    pred = predict_all(model, x)
+    report("HaGRID test 11종, gestures", y, pred, ALL_LABELS)
+    each = f1_score(y, pred, average=None, labels=range(len(ALL_LABELS)), zero_division=0)
+    print("  라벨별 F1 " + "  ".join(f"{k} {v:.3f}" for k, v in zip(ALL_LABELS, each)))
+    print("같은 표본을 조작용 4종으로 묶어 비교 (추가 제스처의 정답은 no_gesture)")
+    if PRETRAINED.is_file():
+        report("  hagrid", to_control(y), predict_all(load_model(PRETRAINED)[0], x))
+    report("  gestures", to_control(y), to_control(pred))
+    pinch = x[y == LABELS.index("pinch")]
+    near = open_pinch(pinch, *NEAR_PINCH, torch.Generator().manual_seed(2))
+    wrong = int((predict_all(model, near) == LABELS.index("pinch")).sum())
+    print(f"  합성한 핀치 직전 손을 핀치로 오인: {wrong}/{len(near)}")
 
 
 def split_collected(rows, train_subjects):
@@ -245,22 +302,82 @@ def finetune(train_subjects, epochs, collected=COLLECTED, pretrained=PRETRAINED,
     print(f"저장: {out}")
 
 
+def app_predictions(classifier, rows):
+    """app.py가 실제로 쓰는 판정. 모델의 답에 손끝 거리 검사와 점수 기준을 더한다.
+
+    점수가 낮으면 제어기가 로봇을 멈추므로, 멈춤을 뜻하는 no_gesture로 센다.
+    """
+    out = []
+    for r, p in zip(rows, points(rows)):
+        msg = classifier.classify(p, 0, int(r["width"]), int(r["height"]))
+        sure = msg.valid and msg.score is not None and msg.score >= MIN_SCORE
+        out.append(LABELS.index(msg.label if sure else "no_gesture"))
+    return np.array(out)
+
+
+def clips_of(rows):
+    """{(라벨, 구간): 그 구간의 행 번호들}. 라벨 순서대로 정렬한다."""
+    out = {}
+    for i, r in enumerate(rows):
+        out.setdefault((r["label"], int(r["clip"])), []).append(i)
+    return dict(sorted(out.items(), key=lambda kv: (LABELS.index(kv[0][0]), kv[0][1])))
+
+
+def webcam(collected=COLLECTED, pretrained=PRETRAINED, finetuned=FINETUNED):
+    """직접 수집한 좌표로 기본 방식과 학습 모델을 사람·손별로 비교한다. 가중치는 바꾸지 않는다."""
+    rows = read_rows(collected)
+    if not rows:
+        raise SystemExit("수집한 좌표가 없습니다. vision/collect.py로 먼저 모아 주세요.")
+    models = [TrainedClassifier(p) for p in (pretrained, finetuned) if Path(p).is_file()]
+    if not models:
+        raise SystemExit("학습한 모델이 없습니다. train.py pretrain을 먼저 실행하세요.")
+    for subject, hand in sorted({(r["subject"], r["hand"]) for r in rows}):
+        part = [r for r in rows if (r["subject"], r["hand"]) == (subject, hand)]
+        clips = clips_of(part)
+        # 손을 못 찾은 프레임은 행이 없다. 분류 점수에 섞지 않고 따로 센다.
+        total = len(clips) * SAMPLES
+        print(f"\n== {subject} / {hand}: {len(part)}개, 구간 {len(clips)}개, "
+              f"손 미검출 {total - len(part)}/{total} ({1 - len(part) / total:.1%}) ==")
+        missing = [k for k in LABELS if k not in {r["label"] for r in part}]
+        if missing:
+            print(f"주의: {', '.join(missing)} 자료가 없어 macro F1이 실제보다 낮게 나옵니다.")
+        x, y = arrays(part)
+        report("기본 방식", y, rule_predictions(part))
+        for c in models:
+            if subject in c.info.get("data", "").split("+"):
+                print(f"{c.name}: {subject}의 자료로 학습한 모델이라 평가하지 않습니다.")
+                continue
+            report(f"{c.name} 모델만", y, predict_all(c.model, x))
+            pred = app_predictions(c, part)
+            report(f"{c.name} 앱 판정", y, pred)
+            # 구간마다 자세가 달라서(collect.py의 HINTS) 어떤 자세에 약한지 볼 수 있다.
+            right = pred == y.numpy()
+            print("  구간별 정답: " + "  ".join(
+                f"{label}#{clip} {int(right[i].sum())}/{len(i)}" for (label, clip), i in clips.items()))
+
+
 def main():
     parser = argparse.ArgumentParser(description="손 모양 분류기 학습")
-    parser.add_argument("job", choices=("pretrain", "finetune", "test"))
+    parser.add_argument("job", choices=("pretrain", "gestures", "finetune", "test", "webcam"))
     parser.add_argument("--epochs", type=int, default=60)
     parser.add_argument("--seeds", type=int, default=3, help="사전학습 반복 횟수")
     parser.add_argument("--train-subjects", nargs="+", default=["P1"], help="파인튜닝에 쓸 참가자 코드")
     options = parser.parse_args()
     if options.job == "pretrain":
         pretrain(options.epochs, options.seeds)
+    elif options.job == "gestures":
+        train_gestures(options.epochs, options.seeds)
     elif options.job == "finetune":
         finetune(set(options.train_subjects), options.epochs)
+    elif options.job == "webcam":
+        webcam()
     else:
         data = hagrid("test")
         for path in (PRETRAINED, FINETUNED):
             if path.is_file():
                 report_hagrid(f"HaGRID test, {path.stem}", load_model(path)[0], data)
+        if GESTURE_MODEL.is_file():
+            test_gestures(load_model(GESTURE_MODEL)[0])
 
 
 if __name__ == "__main__":

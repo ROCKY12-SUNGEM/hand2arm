@@ -4,7 +4,7 @@ from pathlib import Path
 
 import torch
 
-from vision.hand_input import HandFrame, from_result, from_trained
+from vision.hand_input import GESTURES, HandFrame, from_result, from_trained
 from vision.landmark_demo import read_landmarks
 from vision.model import load_model, predict
 
@@ -36,7 +36,11 @@ class TrainedClassifier:
             label, score = predict(self.model, xyz, width, height)
         except ValueError:
             return HandFrame(t_ms, True, handedness, source="trained")  # valid=False → 정지
+        gesture = label if label in GESTURES else None
+        if gesture:  # 동작을 정하지 않은 제스처. 이름만 남기고 제어에는 정지로 전달한다
+            label = "no_gesture"
         msg = from_trained(xyz, t_ms, width, height, label, score, handedness)
+        msg.gesture = gesture
         if label == "pinch" and (msg.pinch_ratio is None or msg.pinch_ratio > PINCH_MAX_RATIO):
             msg.label = "no_gesture"
         return msg
