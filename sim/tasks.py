@@ -140,9 +140,9 @@ class TrialSession:
     """시도 시작·판정·저장. player가 없으면 연습으로 보고 판정만 하고 저장하지 않는다."""
 
     def __init__(self, player=None, hand="-", mode="hand", classifier="baseline", path=LOG_PATH,
-                 obj="cube"):
+                 obj="cube", zone_half=R.ZONE_HALF):
         self.info = {"player": player, "hand": hand, "mode": mode, "classifier": classifier,
-                     "zone_cm": f"{R.ZONE_HALF * 200:g}", "object": obj}
+                     "zone_cm": f"{zone_half * 200:g}", "object": obj}
         self.path = Path(path)
         self.judge = None
         self.last = None

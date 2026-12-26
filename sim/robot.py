@@ -20,6 +20,7 @@ import pybullet as pb
 import pybullet_data
 
 from sim import objects
+from sim.vision_pick import nearest
 
 # ── 장면 크기와 위치 (m). 예비 시험 전 시작값이다. ──
 CENTER = (0.50, 0.00)        # 작업대 중심 = 시작 위치
@@ -29,8 +30,10 @@ CUBE_START = (0.45, 0.12)
 # 여러 개를 놓는 자리. 벌린 손가락(y축)이 옆 물체에 닿지 않게 앞뒤(x)로 떨어뜨린다.
 STARTS = (CUBE_START, (0.60, 0.12), (0.40, -0.03))
 ZONE_CENTER = (0.55, -0.12)
-ZONE_HALF = 0.05             # 목표 구역 한 변 10cm
+ZONE_HALF = 0.05             # 목표 구역 한 변 10cm (공식 측정 크기)
+ZONE_CM = (10, 16)           # --zone으로 고를 수 있는 한 변. 더 크면 작업대 밖이나 물체 시작 자리에 닿는다
 Z_TRAVEL = 0.20              # 평면 이동 높이 (grasptarget 기준)
+REACH = 0.08                 # 카메라로 찾은 물체 중 손끝에서 이 거리 안의 것만 집을 대상으로 본다
 PLACE_GAP = 0.005            # 놓을 때는 집은 높이보다 이만큼 위에서 손가락을 연다
 LIFTED = 0.05                # 물체가 처음보다 이만큼 높으면 들고 있다고 본다
 
@@ -72,16 +75,20 @@ class SimState:
     t: float              # 시뮬레이션 시간(s)
     rest_z: float = CUBE_HALF  # 바닥에 바로 놓였을 때의 중심 높이. 들렸는지 판정하는 기준
     name: str = "cube"    # 지금 다루는 물체 이름
+    zone_half: float = ZONE_HALF  # 목표 구역 한 변의 절반
     boxes: tuple = ()     # 화면 지도용. 물체마다 (이름, 위에서 본 x 최소, y 최소, x 최대, y 최대)
 
 
 class PandaSim:
-    def __init__(self, gui=False, obj="cube"):
+    def __init__(self, gui=False, obj="cube", zone_half=ZONE_HALF):
+        self.zone_half = zone_half
         self.cid = pb.connect(pb.GUI if gui else pb.DIRECT)
         if self.cid < 0:
             raise RuntimeError("PyBullet 연결 실패")
         self._build_scene(gui)
         self.items = []
+        # 카메라로 찾은 물체(sim/detector.py의 Detection 목록). None이면 시뮬레이터의 정답 위치를 쓴다.
+        self.seen = None
         self.set_objects(obj)
 
     # ── 장면 ──
@@ -107,7 +114,7 @@ class PandaSim:
         pb.changeConstraint(gear, gearRatio=-1, erp=0.1, maxForce=50, physicsClientId=c)
 
         # 목표 구역은 충돌 없는 얇은 판(보이기만 한다).
-        zone = pb.createVisualShape(pb.GEOM_BOX, halfExtents=[ZONE_HALF, ZONE_HALF, 0.001],
+        zone = pb.createVisualShape(pb.GEOM_BOX, halfExtents=[self.zone_half, self.zone_half, 0.001],
                                     rgbaColor=[0.3, 0.85, 0.35, 0.6], physicsClientId=c)
         pb.createMultiBody(0, -1, zone, [*ZONE_CENTER, 0.001], physicsClientId=c)
         if gui:
@@ -158,6 +165,7 @@ class PandaSim:
                                                physicsClientId=c)
             pb.resetBaseVelocity(body, [0, 0, 0], [0, 0, 0], physicsClientId=c)
         self._select(self.items[0])
+        self.picked, self.z_grasp = None, self.rest_z
         self.target = [CENTER[0], CENTER[1], Z_TRAVEL]
         self.finger = FINGER_OPEN
         self.v = (0.0, 0.0)
@@ -195,8 +203,15 @@ class PandaSim:
     def _start(self, action):
         self.action = action
         if action == "grab":
+            # 판정(들었는지, 구역 안인지)은 항상 시뮬레이터의 실제 물체로 한다.
             self._select(self._nearest())
-        self.steps = action_steps(action, self.rest_z)
+            self.picked, self.z_grasp = self.name, self.rest_z
+            if self.seen is not None:
+                # 로봇이 내려갈 높이는 카메라가 알아본 이름으로 정한다. 못 찾으면 큐브 높이로 내려간다.
+                target = nearest(self.seen, self.target, REACH)
+                self.picked = target.name if target else None
+                self.z_grasp = objects.half_height(target.name) if target else CUBE_HALF
+        self.steps = action_steps(action, self.z_grasp)
         self.step_i, self.step_t = 0, 0.0
         self.z_from = self.target[2]
         self.v = (0.0, 0.0)
@@ -239,16 +254,31 @@ class PandaSim:
                                      targetPositions=[self.finger] * len(self.fingers),
                                      forces=[FINGER_FORCE] * len(self.fingers), physicsClientId=c)
 
+    # ── 가상 카메라용 장면 복사 ──
+    def scene(self):
+        """다른 프로세스가 똑같은 사진을 그리는 데 필요한 값."""
+        c = self.cid
+        return {"names": tuple(name for name, _ in self.items),
+                "joints": [pb.getJointState(self.robot, j, physicsClientId=c)[0] for j in self.movable],
+                "poses": [pb.getBasePositionAndOrientation(body, physicsClientId=c)
+                          for _, body in self.items]}
+
+    def apply_scene(self, scene):
+        c = self.cid
+        for joint, angle in zip(self.movable, scene["joints"], strict=True):
+            pb.resetJointState(self.robot, joint, angle, physicsClientId=c)
+        for (_, body), (pos, quat) in zip(self.items, scene["poses"], strict=True):
+            pb.resetBasePositionAndOrientation(body, pos, quat, physicsClientId=c)
+
     # ── 상태 ──
     def _bounds(self, item):
         pos, quat = pb.getBasePositionAndOrientation(item[1], physicsClientId=self.cid)
         return objects.bounds(item[0], pos, quat)
 
-    @staticmethod
-    def _in_zone(lo, hi):
+    def _in_zone(self, lo, hi):
         """물체 전체가 구역 안 바닥에 있는지. 돌아가거나 넘어진 자세에서 실제로 차지하는 범위로 본다."""
-        return bool(lo[2] < 0.01 and all(lo[k] >= ZONE_CENTER[k] - ZONE_HALF and
-                                         hi[k] <= ZONE_CENTER[k] + ZONE_HALF for k in (0, 1)))
+        return bool(lo[2] < 0.01 and all(lo[k] >= ZONE_CENTER[k] - self.zone_half and
+                                         hi[k] <= ZONE_CENTER[k] + self.zone_half for k in (0, 1)))
 
     def _cube(self):
         return pb.getBasePositionAndOrientation(self.cube, physicsClientId=self.cid)[0]
@@ -263,7 +293,15 @@ class PandaSim:
                       for (name, _), (lo, hi) in bounds.items())
         return SimState(tuple(tip), tuple(cube), self.holding, self.busy, phase,
                         self._in_zone(*bounds[self.name, self.cube]), self.finger == FINGER_OPEN, self.t,
-                        self.rest_z, self.name, boxes)
+                        self.rest_z, self.name, self.zone_half, boxes)
+
+
+def zone_cm(text):
+    """--zone 값(한 변 cm)을 확인한다."""
+    value = float(text)
+    if not ZONE_CM[0] <= value <= ZONE_CM[1]:
+        raise ValueError(f"구역은 {ZONE_CM[0]}~{ZONE_CM[1]}cm")
+    return value
 
 
 class DeliveryCounter:

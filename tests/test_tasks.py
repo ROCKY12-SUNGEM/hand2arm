@@ -18,7 +18,7 @@ import pybullet as pb  # noqa: E402
 
 from control.follow import Command  # noqa: E402
 from sim import robot as R  # noqa: E402
-from sim.robot import PandaSim, SimState  # noqa: E402
+from sim.robot import PandaSim, SimState, zone_cm  # noqa: E402
 from sim.tasks import DeliveryJudge, TrialSession, player_code, read_rows, summarize  # noqa: E402
 from test_sim import go_to  # noqa: E402
 
@@ -182,6 +182,20 @@ class SimJudgeTest(unittest.TestCase):
         self.assertFalse(self.place(0.031))                # 중심은 안쪽이지만 모서리가 밖이다
         self.assertFalse(self.place(0.029, math.pi / 4))   # 45도 돌면 모서리가 더 나온다
         self.assertTrue(self.place(0.020, math.pi / 4))
+
+    def test_wider_zone(self):
+        self.assertFalse(self.place(0.045))
+        self.sim.close()
+        self.sim = PandaSim(zone_half=0.07)
+        self.addCleanup(self.sim.close)
+        self.assertTrue(self.place(0.045))                 # 14cm 구역이면 들어간다
+        self.assertFalse(self.place(0.051))
+        self.assertEqual(TrialSession(zone_half=0.07).info["zone_cm"], "14")
+        self.assertEqual(TrialSession().info["zone_cm"], "10")
+        self.assertEqual(zone_cm("14"), 14)
+        for bad in ("9", "17", "nan", "x"):
+            with self.assertRaises(ValueError):
+                zone_cm(bad)
 
     def deliver(self, xy):
         go_to(self.sim, R.CUBE_START)

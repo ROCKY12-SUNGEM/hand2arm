@@ -1,5 +1,6 @@
 # 가상환경
 .venv/
+.venv-yolo/
 venv/
 
 # 파이썬 캐시
@@ -22,6 +23,11 @@ data/raw/
 data/private/
 data/derived/egocentric-xr-hand-gestures/
 data/derived/hagrid/
+data/derived/objects/
+data/derived/yolo_runs/
+
+# 변환한 모델
+*.onnx
 
 # 비밀 정보
 .env

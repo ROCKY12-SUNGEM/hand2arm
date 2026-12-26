@@ -11,6 +11,8 @@ follow_demo.py의 가짜 그리퍼 자리에 진짜 시뮬레이터가 들어간
     .\\.venv\\Scripts\\python.exe app.py --classifier trained          # 직접 학습한 모델로 조작
     .\\.venv\\Scripts\\python.exe app.py --player P1 --hand right   # 시도 결과를 CSV로 저장
     .\\.venv\\Scripts\\python.exe app.py --object duck mug   # 집을 물체 1~3개 (실행 중 O로 다음 물체)
+    .\\.venv\\Scripts\\python.exe app.py --object duck mug --detector yolo   # 가상 카메라로 물체를 찾아 집기
+    .\\.venv\\Scripts\\python.exe app.py --object duck --zone 14     # 목표 구역을 14cm로 넓혀 연습
     .\\.venv\\Scripts\\python.exe app.py --check      # 카메라·창 없이 빈 화면 정지 검사
 
 조작: 손바닥 펴기 = 추종, 핀치 유지 = 집기/놓기, 주먹 = 추종 해제(손 옮기기)
@@ -25,7 +27,7 @@ import numpy as np
 
 from control.follow import FollowController
 from sim import objects, robot as R
-from sim.robot import DeliveryCounter, PandaSim
+from sim.robot import DeliveryCounter, PandaSim, zone_cm
 from sim.tasks import TrialSession, player_code
 from vision.hand_input import from_result
 from vision.landmark_demo import MODEL, draw_skeleton, read_landmarks
@@ -34,7 +36,7 @@ MAX_DT = 0.1  # 프레임이 늦게 와도 시뮬레이션을 한 번에 이보�
 GREEN, ORANGE, WHITE, GRAY = (150, 230, 85), (55, 190, 255), (245, 245, 245), (110, 110, 110)
 
 
-def draw_panel(height, msg, cmd, st, deliveries, paused, trial=""):
+def draw_panel(height, msg, cmd, st, deliveries, paused, trial="", seen=()):
     panel = np.full((height, 380, 3), (34, 28, 23), dtype=np.uint8)
 
     def text(y, s, color=WHITE, scale=0.55):
@@ -70,7 +72,7 @@ def draw_panel(height, msg, cmd, st, deliveries, paused, trial=""):
 
     cv2.rectangle(panel, px(R.CENTER[0] + R.HALF[0], R.CENTER[1] + R.HALF[1]),
                   px(R.CENTER[0] - R.HALF[0], R.CENTER[1] - R.HALF[1]), GRAY, 1)
-    zx, zy, zh = *R.ZONE_CENTER, R.ZONE_HALF
+    zx, zy, zh = *R.ZONE_CENTER, st.zone_half
     cv2.rectangle(panel, px(zx + zh, zy + zh), px(zx - zh, zy - zh), (80, 170, 70), -1)
     for name, x0, y0, x1, y1 in st.boxes:
         cv2.rectangle(panel, px(x1, y1), px(x0, y0), (60, 80, 230), -1)
@@ -78,10 +80,25 @@ def draw_panel(height, msg, cmd, st, deliveries, paused, trial=""):
             left, bottom = px(x0, y1)
             cv2.putText(panel, name, (left, bottom + 14), cv2.FONT_HERSHEY_SIMPLEX, 0.42, WHITE, 1,
                         cv2.LINE_AA)
+    for d in seen:  # 카메라가 찾은 위치. 빨간 칸(실제 위치)과 겹쳐야 정상이다
+        cv2.circle(panel, px(*d.xy), 9, (60, 220, 250), 2, cv2.LINE_AA)
     cv2.drawMarker(panel, px(*st.tip[:2]), ORANGE if st.holding else WHITE,
                    cv2.MARKER_CROSS, 26, 2)
     text(top + size + 28, "Enter trial  O object  R reset  Esc pause  Q quit", scale=0.42)
     return panel
+
+
+def draw_camera(image, found, error=None):
+    """가상 카메라 사진에 찾은 물체를 그린다. 로봇 맞은편에서 보므로 좌우가 지도와 반대다."""
+    view = cv2.resize(cv2.cvtColor(image, cv2.COLOR_RGB2BGR), None, fx=1.5, fy=1.5)
+    for d in found:
+        x0, y0, x1, y1 = (int(v * 1.5) for v in d.box)
+        cv2.rectangle(view, (x0, y0), (x1, y1), (40, 40, 230), 2)
+        cv2.putText(view, f"{d.name} {d.score:.0%}", (x0, max(14, y0 - 6)), cv2.FONT_HERSHEY_SIMPLEX,
+                    0.5, (40, 40, 230), 1, cv2.LINE_AA)
+    if error:
+        cv2.putText(view, "DETECTOR STOPPED", (16, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
+    return view
 
 
 def make_recognizer():
@@ -133,13 +150,20 @@ def check(classifier="baseline", model_path=None):
 
 
 def run(camera, gui, player=None, hand="-", classifier="baseline", model_path=None,
-        obj=("cube",)):
+        obj=("cube",), detector="none",
+        zone_half=R.ZONE_HALF):
     import pybullet as pb
 
     mp, recognizer = make_recognizer()
     read, ctrl, name = make_reader(classifier, model_path)
-    sim, deliveries = PandaSim(gui=gui, obj=obj), DeliveryCounter()
-    trials, start_trial = TrialSession(player, hand, classifier=name, obj=objects.label(obj)), False
+    eyes = None
+    if detector == "yolo":
+        from sim.detector import DetectorProcess
+        eyes = DetectorProcess(zone_half=zone_half)
+        name += "+yolo"  # 물체를 카메라로 찾은 기록은 따로 집계한다
+    sim, deliveries = PandaSim(gui=gui, obj=obj, zone_half=zone_half), DeliveryCounter()
+    trials, start_trial = TrialSession(player, hand, classifier=name, obj=objects.label(obj),
+                                       zone_half=zone_half), False
     cap = cv2.VideoCapture(camera)
     title = "Hand2Arm"
     try:
@@ -162,6 +186,16 @@ def run(camera, gui, player=None, hand="-", classifier="baseline", model_path=No
 
                 msg = read(result, now_ms, w, h)
                 cmd = ctrl.step(msg, now_ms, holding=st.holding, busy=st.busy)
+                if eyes:
+                    if cmd.reset:
+                        eyes.clear()
+                    failed = eyes.error
+                    if eyes.update(sim) or eyes.error != failed:
+                        if eyes.error:
+                            print(f"물체 인식 중단: {eyes.error}")
+                        if eyes.image is not None:
+                            cv2.imshow("Robot camera", draw_camera(eyes.image, eyes.found, eyes.error))
+                    sim.seen = eyes.found
                 # 일시정지 중에는 시뮬레이션도 멈춘다. 초기화 명령만 통과시킨다.
                 if not ctrl.paused or cmd.reset:
                     st = sim.step(cmd, dt)
@@ -171,7 +205,8 @@ def run(camera, gui, player=None, hand="-", classifier="baseline", model_path=No
                     start_trial = False
                 trials.update(st, now_s)
                 if cmd.action:
-                    print(f"{now_ms} ms  {cmd.action}")
+                    what = f"  {sim.picked or '물체 못 찾음'}" if cmd.action == "grab" else ""
+                    print(f"{now_ms} ms  {cmd.action}{what}")
                 if deliveries.update(st):
                     print(f"{now_ms} ms  운반 성공 {deliveries.count}회")
 
@@ -182,7 +217,7 @@ def run(camera, gui, player=None, hand="-", classifier="baseline", model_path=No
                         cv2.drawMarker(frame, (int(msg.palm_xy[0] * w), int(msg.palm_xy[1] * h)),
                                        GREEN, cv2.MARKER_CROSS, 22, 3)
                 panel = draw_panel(max(h, 600), msg, cmd, st, deliveries.count, ctrl.paused,
-                                   trials.text(now_s))
+                                   trials.text(now_s), eyes.found if eyes else ())
                 if h < len(panel):
                     frame = cv2.copyMakeBorder(frame, 0, len(panel) - h, 0, 0, cv2.BORDER_CONSTANT)
                 cv2.imshow(title, np.hstack((frame, panel)))
@@ -209,6 +244,8 @@ def run(camera, gui, player=None, hand="-", classifier="baseline", model_path=No
                 if change:  # 시도 중에는 바꾸지 않는다. 한 시도는 한 물체로 끝낸다
                     sim.set_objects(objects.next_name(sim.name))
                     trials.info["object"] = sim.name
+                    if eyes:
+                        eyes.clear()
                     st = sim.state()
                     deliveries.update(st)  # 들고 있던 물체가 사라진 것을 운반으로 세지 않게 맞춘다
                     print(f"{now_ms} ms  물체: {sim.name}")
@@ -222,6 +259,8 @@ def run(camera, gui, player=None, hand="-", classifier="baseline", model_path=No
         trials.abort(monotonic_ns() / 1e9, "quit")
         cap.release()
         cv2.destroyAllWindows()
+        if eyes:
+            eyes.close()
         sim.close()
 
 
@@ -236,6 +275,10 @@ def main():
                                          "models\\gestures.pt는 추가 제스처의 이름도 표시한다")
     parser.add_argument("--object", nargs="+", choices=objects.NAMES, default=["cube"],
                         help="집을 물체 1~3개. 예: --object duck mug")
+    parser.add_argument("--detector", choices=("none", "yolo"), default="none",
+                        help="yolo: 가상 카메라 사진에서 물체를 찾아 집을 대상을 정한다")
+    parser.add_argument("--zone", type=zone_cm, default=R.ZONE_HALF * 200, metavar="CM",
+                        help="목표 구역 한 변 10~16cm. 기본 10(공식 측정), 큰 물체 연습·시연은 14 추천")
     parser.add_argument("--player", help="참가자 코드(P1 등). 주면 시도 결과를 CSV에 저장한다")
     parser.add_argument("--hand", choices=("left", "right"), help="실제로 쓰는 손. --player와 함께 쓴다")
     options = parser.parse_args()
@@ -254,7 +297,7 @@ def main():
         check(options.classifier, options.model)
     else:
         run(options.camera, not options.no_gui, options.player, options.hand or "-",
-            options.classifier, options.model, options.object)
+            options.classifier, options.model, options.object, options.detector, options.zone / 200)
 
 
 if __name__ == "__main__":

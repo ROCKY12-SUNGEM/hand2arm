@@ -27,6 +27,7 @@
 | `app.py` | 통합 실행: 웹캠 손동작 → 추종 제어 → PyBullet Panda. 오른쪽 패널에 인식 상태와 위에서 본 작업대 표시 |
 | `sim/objects.py` | 집을 물체 7종의 모양·크기·방향. 한 줄을 추가하면 새 물체가 된다 |
 | `sim/robot.py` | PyBullet Panda 장면(물체, 목표 구역)과 명령 실행. 화면 속도 → 손끝 목표 위치 → 역기구학, 집기·놓기 순서 진행, 물체 높이로 잡음 판정 |
+| `sim/camera.py`, `sim/detector.py`, `sim/vision_pick.py` | 가상 카메라, YOLO 물체 인식(별도 프로세스), 집을 물체 선택 |
 | `sim/sim_keyboard.py` | 카메라 없이 방향키·Space로 큐브 운반 시험 (손 추종과 같은 명령 형식) |
 | `sim/tasks.py` | 집기·운반 자동 판정, 시도별 CSV 기록과 요약 |
 | `vision/collect.py` | 웹캠으로 라벨별 손 좌표 수집 (영상은 저장하지 않음) |
@@ -38,7 +39,8 @@
 | `tests/test_follow.py` | 웹캠 없이 도는 단위 테스트 (안전 규칙 24개) |
 | `tests/test_sim.py` | 창 없이(DIRECT) 도는 시뮬레이터 테스트 (이동 방향, 경계, 운반, 제어기 연결 9개) |
 | `tests/test_objects.py` | 물체 7종의 실제 운반, 두 물체 골라 집기, 물체 바꾸기, 예전 기록 보존 테스트 8개 |
-| `tests/test_tasks.py` | 판정 규칙, 기록 저장, 실제 운반 판정 테스트 14개 |
+| `tests/test_detector.py` | 가상 카메라 좌표, 장면 복사, 물체 인식과 집기 연결 테스트 7개 |
+| `tests/test_tasks.py` | 판정 규칙, 구역 크기, 기록 저장, 실제 운반 판정 테스트 15개 |
 | `tests/test_data.py` | 좌표 수집, CSV 저장, HaGRID 변환 테스트 7개 |
 | `tests/test_model.py` | 모델 저장, 학습, 파인튜닝, 웹캠 평가, 추가 제스처, 제어 연결 테스트 13개 |
 | `tests/test_preprocess.py` | 정규화 테스트 7개 (위치·거리·화면 비율이 달라도 같은 결과) |
@@ -94,8 +96,9 @@ VS Code에서는 `Hand2Arm` 폴더를 열고 **Python: Select Interpreter**에�
 ```powershell
 .\.venv\Scripts\python.exe tests\test_follow.py -v           # 인식 규칙·추종 제어 테스트 24개
 .\.venv\Scripts\python.exe tests\test_sim.py -v              # 시뮬레이터 테스트 9개 (창 없음)
-.\.venv\Scripts\python.exe tests\test_tasks.py -v            # 운반 판정·기록 테스트 14개
+.\.venv\Scripts\python.exe tests\test_tasks.py -v            # 운반 판정·기록 테스트 15개
 .\.venv\Scripts\python.exe tests\test_objects.py -v          # 물체별 운반 테스트 8개
+.\.venv\Scripts\python.exe tests\test_detector.py -v         # 물체 인식 테스트 7개 (모델이 없으면 2개 건너뜀)
 .\.venv\Scripts\python.exe tests\test_data.py -v             # 수집·변환 테스트 7개
 .\.venv\Scripts\python.exe tests\test_preprocess.py -v       # 정규화 테스트 7개
 .\.venv\Scripts\python.exe tests\test_model.py -v            # 모델·학습·평가 테스트 13개
@@ -143,6 +146,28 @@ VS Code에서는 `Hand2Arm` 폴더를 열고 **Python: Select Interpreter**에�
 실행 중에 `O`를 누르면 다음 물체로 바뀌고 장면이 초기화된다. 시도 중에는 바뀌지 않는다. 기록은 물체별로 따로 집계한다.
 
 여러 개를 놓으면 핀치할 때 **그리퍼에서 가장 가까운 물체**를 집는다. 시도는 그중 하나만 운반해도 성공이고 `duck+mug`처럼 기록된다. `O`를 누르면 물체 하나만 놓인 장면으로 바뀐다.
+
+큰 물체는 10cm 구역에 넣기 어렵다. 연습·시연에는 `--zone 14`로 구역을 넓힐 수 있다(10~16cm). 구역 크기는 기록에 남아 10cm 기록과 섞이지 않는다.
+
+### 가상 카메라로 물체 찾기 (선택)
+
+로봇 맞은편의 가상 카메라 사진에서 YOLO가 물체를 찾고, 그 결과로 집을 물체와 내려갈 높이를 정한다. 켜지 않으면 시뮬레이터가 아는 위치를 쓴다. 들었는지, 구역 안인지의 판정은 항상 시뮬레이터가 한다.
+
+```powershell
+# 준비 (한 번만). 학습용 패키지가 앱의 OpenCV와 충돌하지 않게 가상환경을 따로 만든다. NVIDIA GPU 기준
+python -m venv .venv-yolo
+.\.venv-yolo\Scripts\python.exe -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
+.\.venv-yolo\Scripts\python.exe -m pip install ultralytics onnx onnxslim
+
+.\.venv\Scripts\python.exe -m experiments.make_yolo_data          # 학습 사진 3,800장 자동 생성
+.\.venv-yolo\Scripts\python.exe experiments\train_yolo.py         # 전이학습 → models/objects.onnx
+.\.venv\Scripts\python.exe -m experiments.eval_yolo               # 시험 사진 평가
+.\.venv\Scripts\python.exe app.py --classifier trained --object duck mug --detector yolo
+```
+
+시험 사진 400장의 물체 954개를 모두 맞게 찾았고 위치 오차는 중앙값 1.3mm, 최대 11mm다. **학습 사진과 같은 가상 장면**에서 잰 값이며 실제 사진에서의 성능이 아니다. `Robot camera` 창은 로봇 맞은편에서 보므로 좌우가 지도와 반대다.
+
+[Ultralytics](https://github.com/ultralytics/ultralytics)와 이것으로 학습한 모델에는 AGPL-3.0이 적용된다. 모델과 사진은 저장소에 올리지 않는다.
 
 ### 학습용 좌표 모으기
 

@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT))
 
 from control.follow import MAX_SPEED, Command  # noqa: E402
 from sim import objects  # noqa: E402
-from sim.robot import STARTS, DeliveryCounter, PandaSim  # noqa: E402
+from sim.robot import STARTS, ZONE_HALF, DeliveryCounter, PandaSim, zone_cm  # noqa: E402
 from sim.tasks import TrialSession, player_code  # noqa: E402
 
 FPS = 30
@@ -54,6 +54,8 @@ def main():
     parser.add_argument("--player", help="참가자 코드(P1 등). 주면 시도 결과를 CSV에 저장한다")
     parser.add_argument("--object", nargs="+", choices=objects.NAMES, default=["cube"],
                         help="집을 물체 1~3개. 예: --object duck mug")
+    parser.add_argument("--zone", type=zone_cm, default=ZONE_HALF * 200, metavar="CM",
+                        help="목표 구역 한 변 10~16cm. 기본 10(공식 측정), 큰 물체 연습·시연은 14 추천")
     options = parser.parse_args()
     if len(options.object) > len(STARTS):
         parser.error(f"--object는 {len(STARTS)}개까지 쓸 수 있습니다")
@@ -63,8 +65,8 @@ def main():
         except ValueError as e:
             parser.error(str(e))
     trials = TrialSession(options.player, mode="keyboard", classifier="-",
-                          obj=objects.label(options.object))
-    sim = PandaSim(gui=True, obj=options.object)
+                          obj=objects.label(options.object), zone_half=options.zone / 200)
+    sim = PandaSim(gui=True, obj=options.object, zone_half=options.zone / 200)
     paused, label, deliveries = False, None, DeliveryCounter()
     try:
         st = sim.state()
