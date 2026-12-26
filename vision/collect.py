@@ -26,11 +26,11 @@ sys.path.insert(0, str(ROOT))
 
 from sim.tasks import player_code  # noqa: E402
 from vision.hand_input import LABELS, from_result  # noqa: E402
-from vision.landmark_csv import append_rows, landmark_cells, read_rows  # noqa: E402
+from vision.landmark_csv import SAMPLES, append_rows, landmark_cells, read_rows  # noqa: E402
 from vision.landmark_demo import MODEL, draw_skeleton, read_landmarks  # noqa: E402
 
 OUT = ROOT / "data" / "private" / "landmarks.csv"  # .gitignore 대상
-READY_MS, STEP_MS, SAMPLES = 2000, 200, 25
+READY_MS, STEP_MS = 2000, 200
 ROUNDS = 3  # 라벨마다 권장하는 구간 수
 
 # 구간마다 자세를 바꿔야 다양한 표본이 모인다. OpenCV 글꼴 때문에 영문으로 쓴다.

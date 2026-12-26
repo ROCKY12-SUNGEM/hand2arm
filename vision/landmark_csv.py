@@ -8,6 +8,7 @@ x는 가로, y는 세로로 나눈 값이라 거리를 재려면 먼저 width, h
 import csv
 from pathlib import Path
 
+SAMPLES = 25  # collect.py가 한 구간에서 모으는 프레임 수. 학습 코드가 시뮬레이터 없이 돌도록 여기에 둔다
 LANDMARKS = [f"{axis}{i}" for i in range(21) for axis in "xyz"]
 FIELDS = ["source",      # collect / hagrid
           "split",       # HaGRID의 train/val/test. 직접 수집은 빈칸 (사람 기준으로 직접 나눈다)

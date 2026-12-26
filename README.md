@@ -34,6 +34,8 @@
 | `vision/landmark_csv.py` | 직접 수집한 자료와 공개 자료가 함께 쓰는 CSV 형식 |
 | `vision/preprocess.py` | 좌표 정규화: 픽셀 변환 → 손목 원점 → 손 크기로 나눔 → 42개. 학습과 실시간이 함께 사용 |
 | `vision/model.py`, `vision/train.py` | 분류 MLP(42 → 128 → 64 → 4)와 사전학습·파인튜닝·평가 |
+| `vision/train.ipynb` | 학습 과정 분석 노트북: 자료, 에포크별 곡선, 설정 비교, 틀린 표본, 기존 규칙과 비교 |
+| `vision/curves.py` | 에포크별 손실·정확도 기록과 그래프 |
 | `vision/classifier.py` | 학습한 모델을 `app.py`에 연결. 손끝이 떨어져 있으면 핀치를 받지 않는 보조 검사 포함 |
 | `experiments/convert_hagrid.py` | [HaGRIDv2](https://github.com/hukenovs/hagrid) 손 좌표를 우리 라벨 4종의 CSV로 변환 |
 | `tests/test_follow.py` | 웹캠 없이 도는 단위 테스트 (안전 규칙 24개) |
@@ -42,7 +44,7 @@
 | `tests/test_detector.py` | 가상 카메라 좌표, 장면 복사, 물체 인식과 집기 연결 테스트 7개 |
 | `tests/test_tasks.py` | 판정 규칙, 구역 크기, 기록 저장, 실제 운반 판정 테스트 15개 |
 | `tests/test_data.py` | 좌표 수집, CSV 저장, HaGRID 변환 테스트 7개 |
-| `tests/test_model.py` | 모델 저장, 학습, 파인튜닝, 웹캠 평가, 추가 제스처, 제어 연결 테스트 13개 |
+| `tests/test_model.py` | 모델 저장, 학습, 파인튜닝, 웹캠 평가, 추가 제스처, 학습 기록, 제어 연결 테스트 15개 |
 | `tests/test_preprocess.py` | 정규화 테스트 7개 (위치·거리·화면 비율이 달라도 같은 결과) |
 | `experiments/` | 공개 XR 손 제스처 데이터([travis-moore/egocentric-xr-hand-gestures](https://huggingface.co/datasets/travis-moore/egocentric-xr-hand-gestures), CC BY 4.0) 분석 스크립트. 데이터는 저장소에 없으며 따로 내려받는다 |
 | `check_env.py` | 카메라와 GUI 없이 설치 상태 검사 |
@@ -101,7 +103,7 @@ VS Code에서는 `Hand2Arm` 폴더를 열고 **Python: Select Interpreter**에�
 .\.venv\Scripts\python.exe tests\test_detector.py -v         # 물체 인식 테스트 7개 (모델이 없으면 2개 건너뜀)
 .\.venv\Scripts\python.exe tests\test_data.py -v             # 수집·변환 테스트 7개
 .\.venv\Scripts\python.exe tests\test_preprocess.py -v       # 정규화 테스트 7개
-.\.venv\Scripts\python.exe tests\test_model.py -v            # 모델·학습·평가 테스트 13개
+.\.venv\Scripts\python.exe tests\test_model.py -v            # 모델·학습·평가 테스트 15개
 .\.venv\Scripts\python.exe vision\collect.py --check          # 수집 검사: 빈 화면 → 표본 0개
 .\.venv\Scripts\python.exe vision\landmark_demo.py --check    # 모델 검사: 빈 화면 → STOP
 .\.venv\Scripts\python.exe app.py --check                     # 통합 검사: 빈 화면 → 로봇 정지
@@ -191,6 +193,27 @@ python -m venv .venv-yolo
 .\.venv\Scripts\python.exe vision\train.py test            # HaGRID test 평가
 .\.venv\Scripts\python.exe vision\train.py webcam          # 직접 수집한 좌표로 손별 평가 (학습하지 않음)
 .\.venv\Scripts\python.exe app.py --classifier trained     # finetuned.pt가 있으면 그것을, 없으면 hagrid.pt를 사용
+```
+
+**학습 과정 보기** — 학습하면 에포크별 손실, 정확도, macro F1이 `data/derived/training/`에 CSV와 PNG로 남는다.
+
+```powershell
+.\.venv\Scripts\python.exe vision\train.py pretrain --epochs 50 --no-save  # 가중치는 그대로 두고 기록만 남김
+.\.venv\Scripts\python.exe vision\curves.py                               # 저장된 기록과 YOLO 기록을 다시 그림
+```
+
+`train_loss`와 `val_loss`는 드롭아웃과 자료 늘리기를 끄고 같은 조건에서 잰 값이라 바로 비교할 수 있다. label smoothing 때문에 손실은 0이 아니라 0.201(4종 기준)까지만 내려간다. YOLO의 학습 손실은 자료 늘리기를 켠 채 잰 값이라 검증 손실보다 큰 것이 정상이다.
+
+**노트북으로 분석하기** — VS Code에서 `vision/train.ipynb`를 열고 커널로 `.venv`를 고른다. 노트북은 `models/`의 가중치를 바꾸지 않는다. 처음 한 번만 다음을 설치한다.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -c requirements.txt ipykernel
+```
+
+코랩에서 열 때는 아래 명령으로 묶음을 만들고, 노트북 첫 셀에서 `data/derived/hand2arm_colab.zip`을 올린다. 코드나 모델이 바뀌면 다시 만든다. 직접 수집한 좌표는 들어가지 않는다. HaGRID 좌표가 들어 있으므로 묶음을 공개하지 않는다.
+
+```powershell
+.\.venv\Scripts\python.exe -m experiments.make_colab_zip
 ```
 
 `webcam`은 기본 방식, 학습 모델, `app.py`의 최종 판정(손끝 거리와 점수 검사 포함)을 손별로 비교하고 손 미검출률을 따로 보여 준다. 손이 한 번도 잡히지 않은 구간은 저장되지 않으므로 미검출률에 들어가지 않는다.

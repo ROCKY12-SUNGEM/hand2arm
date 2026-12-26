@@ -25,6 +25,8 @@ data/derived/egocentric-xr-hand-gestures/
 data/derived/hagrid/
 data/derived/objects/
 data/derived/yolo_runs/
+data/derived/training/
+data/derived/*.zip
 
 # 변환한 모델
 *.onnx

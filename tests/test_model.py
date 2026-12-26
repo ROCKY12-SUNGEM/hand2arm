@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from control.follow import FollowController  # noqa: E402
 from test_follow import make_hand  # noqa: E402
+from vision import curves  # noqa: E402
 from vision import train as T  # noqa: E402
 from vision.classifier import TrainedClassifier  # noqa: E402
 from vision.hand_input import GESTURES, LABELS  # noqa: E402
@@ -97,6 +98,40 @@ class ModelTest(unittest.TestCase):
             _, score = T.fit(HandMLP((32,)), data, data, 30, 5e-3)
         self.assertGreater(score, 0.74)  # 라벨 4종 중 3종만 있으므로 만점이 0.75
 
+    def test_history_does_not_change_training(self):
+        data, log = T.arrays(rows()), []
+        torch.manual_seed(0)
+        start = HandMLP((16,)).state_dict()
+        models = []
+        for history in (None, log):
+            model = HandMLP((16,))
+            model.load_state_dict(start)
+            models.append(T.fit(model, data, data, 6, 5e-3, history=history))
+        (a, best_a), (b, best_b) = models
+        self.assertEqual(best_a, best_b)
+        for k, v in a.state_dict().items():
+            self.assertTrue(torch.equal(v, b.state_dict()[k]))
+        self.assertEqual([r["epoch"] for r in log], list(range(7)))
+        self.assertEqual((log[-1]["train_loss"], log[-1]["train_acc"]),
+                         (log[-1]["val_loss"], log[-1]["val_acc"]))   # 같은 자료면 두 값이 같아야 한다
+        self.assertLess(log[-1]["train_loss"], log[0]["train_loss"])
+        # 기록에서 고른 에포크가 실제로 돌려준 모델과 같다.
+        best = next(r for r in log if r["epoch"] == curves.best_epoch(log))
+        self.assertAlmostEqual(T.measure(b, data, torch.nn.CrossEntropyLoss(
+            label_smoothing=curves.SMOOTHING))[0], best["val_loss"], places=6)
+
+    def test_summary_flags_rising_val_loss(self):
+        def log(losses):
+            return [{"epoch": i, "lr": "", "batch_loss": "", "train_loss": 0.3, "val_loss": v, "train_acc": 0.9,
+                     "val_acc": 0.9, "val_f1": 0.9 if i else 0.1} for i, v in enumerate(losses)]
+        for losses, flagged in (((1.0, 0.5, 0.4, 0.5), True), ((1.0, 0.5, 0.4, 0.41), False)):
+            path = curves.save_history("t", [("a", 0, False, log((1, 1))), ("b", 1, True, log(losses))], self.dir)
+            text = curves.summary(path)
+            self.assertIn("b, seed 1", text)
+            self.assertIn("고른 에포크 1", text)       # 점수가 같으면 먼저 나온 것
+            self.assertEqual("과적합을 의심" in text, flagged)
+        self.assertAlmostEqual(curves.smoothing_floor(4), 0.2010, places=3)
+
     def test_split_by_clip_and_person(self):
         train, val, new = T.split_collected(rows("P1") + rows("P2", clips=1), {"P1"})
         self.assertEqual({r["clip"] for r in train}, {1, 2})
@@ -108,7 +143,8 @@ class ModelTest(unittest.TestCase):
         save_model(HandMLP((16,)), self.dir / "h.pt")
         append_rows(data, rows())
         text = io.StringIO()
-        run = lambda: T.finetune({"P1"}, 2, data, self.dir / "h.pt", out)  # noqa: E731
+        run = lambda: T.finetune({"P1"}, 2, data, self.dir / "h.pt", out,
+                                 folder=self.dir / "log")  # noqa: E731
         with (contextlib.redirect_stdout(text),
               mock.patch.object(T, "hagrid", lambda split: T.arrays(rows()))):
             with self.assertRaises(SystemExit):       # no_gesture가 없다
@@ -122,6 +158,9 @@ class ModelTest(unittest.TestCase):
         self.assertIn("처음 보는 사람 / left", text.getvalue())
         self.assertIn("기존 규칙", text.getvalue())
         load_model(out)
+        self.assertTrue((self.dir / "log" / "finetune.png").is_file())
+        self.assertEqual(set(curves.read_history(self.dir / "log" / "finetune.csv")),
+                         {("파인튜닝", 0), ("내 데이터만", 0)})
 
     def run_webcam(self):
         text = io.StringIO()

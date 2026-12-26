@@ -6,6 +6,9 @@
     .\\.venv\\Scripts\\python.exe vision\\train.py test                # 저장한 모델을 HaGRID test로 최종 평가
     .\\.venv\\Scripts\\python.exe vision\\train.py webcam              # collect.py로 모은 좌표로 손별 평가 (학습하지 않음)
 
+학습하면 에포크별 손실·정확도가 data/derived/training/에 CSV와 그래프로 남는다(vision/curves.py).
+--no-save를 붙이면 가중치는 저장하지 않고 이 기록만 남긴다.
+
 나누는 기준
   HaGRID   : 배포된 train/val/test (사람이 겹치지 않음). 설정은 val로만 고르고 test는 마지막에 본다.
   직접 수집 : 학습할 사람(--train-subjects)의 마지막 구간은 검증용. 나머지 사람은 전부 처음 보는 사람 평가용.
@@ -27,10 +30,10 @@ sys.path.insert(0, str(ROOT))
 from sklearn.metrics import confusion_matrix, f1_score  # noqa: E402
 
 from control.follow import MIN_SCORE  # noqa: E402
+from vision import curves  # noqa: E402
 from vision.classifier import FINETUNED, PRETRAINED, TrainedClassifier  # noqa: E402
-from vision.collect import SAMPLES  # noqa: E402
 from vision.hand_input import GESTURES, LABELS, baseline_label  # noqa: E402
-from vision.landmark_csv import read_rows  # noqa: E402
+from vision.landmark_csv import SAMPLES, read_rows  # noqa: E402
 from vision.model import ALL_LABELS, HandMLP, load_model, save_model  # noqa: E402
 from vision.preprocess import normalize  # noqa: E402
 
@@ -101,23 +104,50 @@ def macro_f1(y, pred, labels=LABELS):
     return f1_score(y, pred, average="macro", labels=range(len(labels)), zero_division=0)
 
 
-def fit(model, train, val, epochs, lr, seed=0, batch=128):
-    """val macro F1이 가장 좋았던 순간의 가중치를 돌려준다."""
+@torch.no_grad()
+def measure(model, data, loss_fn):
+    """(손실, 정확도, 예측). 드롭아웃을 끄고 원래 자료로 재서 학습·검증 값을 바로 비교할 수 있다."""
+    model.eval()
+    out = model(data[0])
+    pred = out.argmax(dim=1)
+    return float(loss_fn(out, data[1])), float((pred == data[1]).float().mean()), pred
+
+
+def fit(model, train, val, epochs, lr, seed=0, batch=128, history=None):
+    """val macro F1이 가장 좋았던 순간의 가중치를 돌려준다.
+
+    history에 리스트를 주면 에포크마다 손실과 정확도를 덧붙인다(0은 학습 전). 재는 동안 난수를 쓰지 않아
+    기록 여부와 관계없이 같은 모델이 나온다.
+    """
     x, y = train
     g = torch.Generator().manual_seed(seed)
     torch.manual_seed(seed)
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-3)
     schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, epochs)
-    loss_fn = nn.CrossEntropyLoss(label_smoothing=0.05)
-    best, best_state = macro_f1(val[1], predict_all(model, val[0]), model.labels), copy.deepcopy(model.state_dict())
-    for _ in range(epochs):
+    loss_fn = nn.CrossEntropyLoss(label_smoothing=curves.SMOOTHING)
+
+    def check(epoch, used_lr, batch_loss):
+        val_loss, val_acc, pred = measure(model, val, loss_fn)
+        score = macro_f1(val[1], pred, model.labels)
+        if history is not None:
+            train_loss, train_acc, _ = measure(model, train, loss_fn)
+            history.append({"epoch": epoch, "lr": used_lr, "batch_loss": batch_loss,
+                            "train_loss": train_loss, "val_loss": val_loss,
+                            "train_acc": train_acc, "val_acc": val_acc, "val_f1": float(score)})
+        return score
+
+    best, best_state = check(0, "", ""), copy.deepcopy(model.state_dict())
+    for epoch in range(1, epochs + 1):
         model.train()
+        total, used_lr = 0.0, schedule.get_last_lr()[0]
         for idx in torch.randperm(len(x), generator=g).split(batch):
             optimizer.zero_grad()
-            loss_fn(model(augment(x[idx], g)), y[idx]).backward()
+            loss = loss_fn(model(augment(x[idx], g)), y[idx])
+            loss.backward()
             optimizer.step()
+            total += loss.item() * len(idx)
         schedule.step()
-        score = macro_f1(val[1], predict_all(model, val[0]), model.labels)
+        score = check(epoch, used_lr, total / len(x))
         if score > best:
             best, best_state = score, copy.deepcopy(model.state_dict())
     model.load_state_dict(best_state)
@@ -170,8 +200,13 @@ def train_once(job):
     hidden, seed, train, val, epochs, labels = job
     torch.set_num_threads(2)
     torch.manual_seed(seed)
-    model, score = fit(HandMLP(hidden, labels=labels), train, val, epochs, 2e-3, seed)
-    return hidden, score, model.state_dict()
+    history = []
+    model, score = fit(HandMLP(hidden, labels=labels), train, val, epochs, 2e-3, seed, history=history)
+    return hidden, score, model.state_dict(), seed, history
+
+
+def record_runs(name, runs, picked, classes):
+    curves.record(name, [("은닉층 " + "-".join(map(str, r[0])), r[3], r is picked, r[4]) for r in runs], classes)
 
 
 def report_hagrid(name, model, data):
@@ -184,7 +219,7 @@ def report_hagrid(name, model, data):
     print(f"  합성한 핀치 직전 손을 핀치로 오인: {wrong}/{len(near)}")
 
 
-def pretrain(epochs, seeds):
+def pretrain(epochs, seeds, save=True):
     train, plain_val = add_near_pinch(hagrid("train", clean=True), 0.5), hagrid("val")
     val = add_near_pinch(plain_val, 0.5, seed=1)  # 두 종류의 손을 모두 잘 보는 모델을 고른다
     print(f"학습 {len(train[0])}개, 검증 {len(val[0])}개 (핀치 직전 합성 포함)")
@@ -192,17 +227,31 @@ def pretrain(epochs, seeds):
     with ProcessPoolExecutor(min(3, len(jobs))) as pool:
         runs = list(pool.map(train_once, jobs))
     mean = {}
-    for hidden in dict.fromkeys(h for h, _, _ in runs):
-        scores = [s for h, s, _ in runs if h == hidden]
+    for hidden in dict.fromkeys(r[0] for r in runs):
+        scores = [r[1] for r in runs if r[0] == hidden]
         mean[hidden] = np.mean(scores)
         print(f"은닉층 {hidden}: val macro F1 " + " ".join(f"{s:.4f}" for s in scores)
               + f"  평균 {mean[hidden]:.4f}")
     hidden = max(mean, key=mean.get)
     model = HandMLP(hidden)
-    model.load_state_dict(max((r for r in runs if r[0] == hidden), key=lambda r: r[1])[2])
+    picked = max((r for r in runs if r[0] == hidden), key=lambda r: r[1])
+    model.load_state_dict(picked[2])
     report_hagrid(f"HaGRID val, 은닉층 {hidden}", model.eval(), plain_val)
-    save_model(model, PRETRAINED, {"data": "hagrid"})
-    print(f"저장: {PRETRAINED}")
+    record_runs("pretrain", runs, picked, len(LABELS))
+    store(model, PRETRAINED, {"data": "hagrid"}, save)
+
+
+def store(model, path, info, save):
+    """가중치를 저장한다. save가 아니면 지금 있는 가중치와 같은지만 알려 준다."""
+    if save:
+        save_model(model, path, info)
+        print(f"저장: {path}")
+        return
+    same = False
+    if Path(path).is_file():
+        old, new = load_model(path)[0], model.state_dict()
+        same = old.hidden == model.hidden and all(torch.equal(v, new[k]) for k, v in old.state_dict().items())
+    print(f"가중치는 저장하지 않음. 지금의 {Path(path).name}과 " + ("완전히 같은 모델이다" if same else "다른 모델이다"))
 
 
 def gesture_rows(split):
@@ -223,7 +272,7 @@ def to_control(pred):
     return np.where(pred < len(LABELS), pred, LABELS.index("no_gesture"))
 
 
-def train_gestures(epochs, seeds):
+def train_gestures(epochs, seeds, save=True):
     """기존 모델은 그대로 두고 11종 모델을 따로 만든다."""
     train = add_near_pinch(arrays(gesture_rows("train")), 0.5)
     val = add_near_pinch(arrays(gesture_rows("val")), 0.5, seed=1)
@@ -231,12 +280,12 @@ def train_gestures(epochs, seeds):
     jobs = [((128, 64), seed, train, val, epochs, ALL_LABELS) for seed in range(seeds)]
     with ProcessPoolExecutor(min(3, len(jobs))) as pool:
         runs = list(pool.map(train_once, jobs))
-    print("val macro F1 " + " ".join(f"{s:.4f}" for _, s, _ in runs))
-    hidden, _, state = max(runs, key=lambda r: r[1])
-    model = HandMLP(hidden, labels=ALL_LABELS)
-    model.load_state_dict(state)
-    save_model(model, GESTURE_MODEL, {"data": "hagrid"})
-    print(f"저장: {GESTURE_MODEL}")
+    print("val macro F1 " + " ".join(f"{r[1]:.4f}" for r in runs))
+    picked = max(runs, key=lambda r: r[1])
+    model = HandMLP(picked[0], labels=ALL_LABELS)
+    model.load_state_dict(picked[2])
+    record_runs("gestures", runs, picked, len(ALL_LABELS))
+    store(model, GESTURE_MODEL, {"data": "hagrid"}, save)
 
 
 def test_gestures(model):
@@ -268,7 +317,8 @@ def split_collected(rows, train_subjects):
             [r for r in rows if r["subject"] not in train_subjects])
 
 
-def finetune(train_subjects, epochs, collected=COLLECTED, pretrained=PRETRAINED, out=FINETUNED):
+def finetune(train_subjects, epochs, collected=COLLECTED, pretrained=PRETRAINED, out=FINETUNED,
+             save=True, folder=curves.FOLDER):
     rows = read_rows(collected)
     train_rows, val_rows, new_rows = split_collected(rows, train_subjects)
     for name, part in (("학습", train_rows), ("검증", val_rows)):
@@ -280,9 +330,10 @@ def finetune(train_subjects, epochs, collected=COLLECTED, pretrained=PRETRAINED,
     print(f"학습 {len(train_rows)}개, 검증 {len(val_rows)}개, 처음 보는 사람 {len(new_rows)}개")
 
     base, _ = load_model(pretrained)
-    tuned, _ = fit(copy.deepcopy(base), train, val, epochs, 2e-4)  # 작은 학습률: 배운 것을 조금만 고친다
+    tuned_log, scratch_log = [], []
+    tuned, _ = fit(copy.deepcopy(base), train, val, epochs, 2e-4, history=tuned_log)  # 작은 학습률: 배운 것을 조금만 고친다
     torch.manual_seed(0)
-    scratch, _ = fit(HandMLP(base.hidden), train, val, epochs, 2e-3)
+    scratch, _ = fit(HandMLP(base.hidden), train, val, epochs, 2e-3, history=scratch_log)
     for title, part in (("내 검증 구간", val_rows), ("처음 보는 사람", new_rows)):
         if not part:
             continue
@@ -298,8 +349,9 @@ def finetune(train_subjects, epochs, collected=COLLECTED, pretrained=PRETRAINED,
     hx, hy = hagrid("val")
     print(f"\nHaGRID val macro F1: 파인튜닝 전 {macro_f1(hy, predict_all(base, hx)):.4f} → "
           f"후 {macro_f1(hy, predict_all(tuned, hx)):.4f} (크게 떨어지면 다른 사람 손에 약해진 것)")
-    save_model(tuned, out, {"data": "hagrid+" + "+".join(sorted(train_subjects))})
-    print(f"저장: {out}")
+    curves.record("finetune", [("파인튜닝", 0, True, tuned_log), ("내 데이터만", 0, False, scratch_log)],
+                  len(LABELS), folder)
+    store(tuned, out, {"data": "hagrid+" + "+".join(sorted(train_subjects))}, save)
 
 
 def app_predictions(classifier, rows):
@@ -362,13 +414,15 @@ def main():
     parser.add_argument("--epochs", type=int, default=60)
     parser.add_argument("--seeds", type=int, default=3, help="사전학습 반복 횟수")
     parser.add_argument("--train-subjects", nargs="+", default=["P1"], help="파인튜닝에 쓸 참가자 코드")
+    parser.add_argument("--no-save", action="store_true", help="가중치는 그대로 두고 학습 기록만 남긴다")
     options = parser.parse_args()
+    save = not options.no_save
     if options.job == "pretrain":
-        pretrain(options.epochs, options.seeds)
+        pretrain(options.epochs, options.seeds, save)
     elif options.job == "gestures":
-        train_gestures(options.epochs, options.seeds)
+        train_gestures(options.epochs, options.seeds, save)
     elif options.job == "finetune":
-        finetune(set(options.train_subjects), options.epochs)
+        finetune(set(options.train_subjects), options.epochs, save=save)
     elif options.job == "webcam":
         webcam()
     else:
