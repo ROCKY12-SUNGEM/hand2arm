@@ -1,4 +1,4 @@
-"""카메라 없이 키보드로 Panda를 움직여 큐브를 목표 구역에 옮긴다.
+"""카메라 없이 키보드로 Panda를 움직여 물체를 목표 구역에 옮긴다.
 
 손 추종과 같은 Command(vx, vy, action, stop, reset)를 만들어 PandaSim에 넘긴다.
 여기서 운반이 되면 웹캠 통합(app.py)은 입력만 손으로 바꾸면 된다.
@@ -9,6 +9,7 @@ PyBullet 창을 클릭해 선택한 뒤 조작한다.
   방향키  평면 이동 (화면 위쪽 = 로봇 앞)
   Space   집기 / 놓기 (들고 있으면 놓기)
   Esc, P  일시정지      R  초기화      Q  종료
+  O       다음 물체 (시도 중에는 바뀌지 않음). 처음 물체는 --object로 고른다
   Enter   시도 시작 (장면 초기화 후 60초). --player P1을 주면 결과를 CSV에 저장한다
 """
 
@@ -23,7 +24,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from control.follow import MAX_SPEED, Command  # noqa: E402
-from sim.robot import DeliveryCounter, PandaSim  # noqa: E402
+from sim import objects  # noqa: E402
+from sim.robot import STARTS, DeliveryCounter, PandaSim  # noqa: E402
 from sim.tasks import TrialSession, player_code  # noqa: E402
 
 FPS = 30
@@ -50,14 +52,19 @@ def read_keys(keys, holding, busy):
 def main():
     parser = argparse.ArgumentParser(description="키보드 운반 시험")
     parser.add_argument("--player", help="참가자 코드(P1 등). 주면 시도 결과를 CSV에 저장한다")
+    parser.add_argument("--object", nargs="+", choices=objects.NAMES, default=["cube"],
+                        help="집을 물체 1~3개. 예: --object duck mug")
     options = parser.parse_args()
+    if len(options.object) > len(STARTS):
+        parser.error(f"--object는 {len(STARTS)}개까지 쓸 수 있습니다")
     if options.player:
         try:
             player_code(options.player)
         except ValueError as e:
             parser.error(str(e))
-    trials = TrialSession(options.player, mode="keyboard", classifier="-")
-    sim = PandaSim(gui=True)
+    trials = TrialSession(options.player, mode="keyboard", classifier="-",
+                          obj=objects.label(options.object))
+    sim = PandaSim(gui=True, obj=options.object)
     paused, label, deliveries = False, None, DeliveryCounter()
     try:
         st = sim.state()
@@ -72,6 +79,12 @@ def main():
                 cmd = Command(reset=True)
             if quit_:
                 break
+            if keys.get(ord("o"), 0) & pb.KEY_WAS_TRIGGERED and not trials.active and not begin:
+                sim.set_objects(objects.next_name(sim.name))
+                trials.info["object"] = sim.name
+                st, cmd, paused = sim.state(), Command(), False
+                deliveries.update(st)  # 들고 있던 물체가 사라진 것을 운반으로 세지 않게 맞춘다
+                print(f"물체: {sim.name}")
             if toggle:
                 paused = not paused
             if not paused or cmd.reset:
@@ -88,7 +101,7 @@ def main():
 
             status = ("PAUSED" if paused else st.phase.upper() or
                       ("HOLDING" if st.holding else "EMPTY"))
-            text = f"{status}   in zone: {'YES' if st.in_zone else 'no'}   delivered: {deliveries.count}   {trials.text(start)}"
+            text = f"{sim.name}   {status}   in zone: {'YES' if st.in_zone else 'no'}   delivered: {deliveries.count}   {trials.text(start)}"
             label = pb.addUserDebugText(text, [0.25, 0.30, 0.30], [1, 1, 1], 1.3,
                                         replaceItemUniqueId=-1 if label is None else label,
                                         physicsClientId=sim.cid)

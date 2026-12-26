@@ -1,8 +1,8 @@
 """운반 과제(T3 집기, T4 운반) 자동 판정과 시도별 기록.
 
 SimState만 보고 판정하므로 손(app.py)과 키보드(sim_keyboard.py)를 같은 기준으로 잰다.
-  T3 집기: 큐브 중심이 처음보다 5cm 이상 올라간 상태로 1초 연속 유지
-  T4 운반: T3 뒤 그리퍼를 열고 빠진 다음, 큐브 전체가 구역 바닥에 2초 연속 머묾. 시작 후 60초 이내
+  T3 집기: 물체 중심이 처음보다 5cm 이상 올라간 상태로 1초 연속 유지
+  T4 운반: T3 뒤 그리퍼를 열고 빠진 다음, 물체 전체가 구역 바닥에 2초 연속 머묾. 시작 후 60초 이내
 
 시계를 두 개 쓴다.
   제한 시간 60초 = 실제 시간(now). 일시정지해도 계속 흐른다.
@@ -32,8 +32,8 @@ EPS = 1e-6          # 시뮬레이션 시간을 더하며 생기는 소수 오�
 
 LOG_PATH = ROOT / "data" / "private" / "trials.csv"  # .gitignore 대상
 FIELDS = ("time", "player", "hand", "mode", "classifier", "zone_cm", "trial", "success",
-          "seconds", "reason", "grab_misses", "drops", "zone_misses")
-CONDITION = ("player", "hand", "mode", "classifier", "zone_cm")  # 이 값이 같으면 같은 조건의 반복
+          "seconds", "reason", "grab_misses", "drops", "zone_misses", "object")
+CONDITION = ("player", "hand", "mode", "classifier", "zone_cm", "object")  # 이 값이 같으면 같은 조건의 반복
 
 REASONS = {
     "no_grab": "집기를 시도하지 않음", "grab_missed": "집기 실패", "lift_short": "1초 유지 전에 놓음",
@@ -58,7 +58,7 @@ class DeliveryJudge:
     def __init__(self, now):
         self.start = now
         self.lifted = False       # T3 통과. 떨어뜨리거나 구역 밖에 놓으면 다시 채워야 한다
-        self.up_since = None      # 큐브가 5cm 이상 올라간 시각(시뮬레이션)
+        self.up_since = None      # 물체가 5cm 이상 올라간 시각(시뮬레이션)
         self.zone_since = None    # 놓기를 마치고 구역 안에 머물기 시작한 시각(시뮬레이션)
         self.prev_phase = ""
         self.problem = "no_grab"  # 시간 초과 때 남길 마지막 문제
@@ -70,7 +70,7 @@ class DeliveryJudge:
 
     def update(self, st, now):
         """끝났으면 Result, 진행 중이면 None."""
-        up = st.cube[2] >= R.CUBE_HALF + R.LIFTED
+        up = st.cube[2] >= st.rest_z + R.LIFTED
         if up:
             if self.up_since is None:
                 self.up_since, self.lifted = st.t, False
@@ -118,15 +118,31 @@ def read_rows(path=LOG_PATH):
     if not Path(path).is_file():
         return []
     with open(path, newline="", encoding="utf-8") as f:
-        return list(csv.DictReader(f))
+        # 물체를 고를 수 있기 전의 기록에는 object 열이 없다. 그때는 큐브뿐이었다.
+        return [{**row, "object": row.get("object") or "cube"} for row in csv.DictReader(f)]
+
+
+def add_object_column(path):
+    """예전 형식의 기록 파일에 object 열을 더한다. 임시 파일에 다 쓴 뒤 바꿔서 도중에 멈춰도 기록이 남는다."""
+    with open(path, newline="", encoding="utf-8") as f:
+        header = next(csv.reader(f), [])
+    if "object" in header:
+        return
+    rows, temp = read_rows(path), path.with_suffix(".tmp")
+    with open(temp, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, FIELDS)
+        writer.writeheader()
+        writer.writerows(rows)
+    temp.replace(path)
 
 
 class TrialSession:
     """시도 시작·판정·저장. player가 없으면 연습으로 보고 판정만 하고 저장하지 않는다."""
 
-    def __init__(self, player=None, hand="-", mode="hand", classifier="baseline", path=LOG_PATH):
+    def __init__(self, player=None, hand="-", mode="hand", classifier="baseline", path=LOG_PATH,
+                 obj="cube"):
         self.info = {"player": player, "hand": hand, "mode": mode, "classifier": classifier,
-                     "zone_cm": f"{R.ZONE_HALF * 200:g}"}
+                     "zone_cm": f"{R.ZONE_HALF * 200:g}", "object": obj}
         self.path = Path(path)
         self.judge = None
         self.last = None
@@ -174,6 +190,8 @@ class TrialSession:
                    "zone_misses": r.zone_misses}
             self.path.parent.mkdir(parents=True, exist_ok=True)
             new = not self.path.exists() or self.path.stat().st_size == 0
+            if not new:
+                add_object_column(self.path)
             with open(self.path, "a", newline="", encoding="utf-8") as f:
                 writer = csv.DictWriter(f, FIELDS)
                 if new:
@@ -209,9 +227,9 @@ def main():
     rows = read_rows()
     if not rows:
         raise SystemExit(f"기록이 없습니다: {LOG_PATH}")
-    for (player, hand, mode, classifier, zone), ok, n, mid, fails in summarize(rows):
+    for (player, hand, mode, classifier, zone, obj), ok, n, mid, fails in summarize(rows):
         why = ", ".join(f"{REASONS.get(k, k)} {v}" for k, v in fails.most_common()) or "-"
-        print(f"{player} {hand} | {mode}/{classifier} | 구역 {zone}cm | 성공 {ok}/{n} | "
+        print(f"{player} {hand} | {mode}/{classifier} | {obj} | 구역 {zone}cm | 성공 {ok}/{n} | "
               f"중앙값 {'해당 없음' if mid is None else f'{mid:.1f}초'} | 실패: {why}")
 
 

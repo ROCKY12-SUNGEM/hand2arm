@@ -1,11 +1,13 @@
 """PyBullet Panda 장면과 명령 실행기. control/follow.py의 Command를 받아 로봇팔을 움직인다.
 
-장면: 바닥, 원점에 고정한 Franka Panda, 4cm 큐브, 초록 목표 구역.
+장면: 바닥, 원점에 고정한 Franka Panda, 집을 물체 1~3개(기본은 4cm 큐브 하나), 초록 목표 구역.
+물체 종류는 sim/objects.py에 있다. 이름이 cube인 변수·필드는 지금 다루는 물체를 뜻한다.
+여러 개면 집기를 시작할 때 손끝에서 가장 가까운 것을 고르고, 다음 집기까지 바꾸지 않는다.
 한 프레임마다 step(cmd, dt)를 부르면
   1. 화면 속도(vx, vy)를 로봇 좌표로 바꿔 목표 위치에 더하고 작업대 경계로 자른다.
   2. 높이와 그리퍼 방향(아래)은 고정하고, 역기구학으로 관절 각도를 구해 모터에 준다.
   3. action이 오면 내려가기 → 손가락 닫기/열기 → 올라가기를 스스로 진행한다(busy).
-  4. 큐브 높이로 holding을 판정해 돌려준다. 제어기는 이 값을 다음 step에 넘긴다.
+  4. 물체 높이로 holding을 판정해 돌려준다. 제어기는 이 값을 다음 step에 넘긴다.
 
 좌표: 로봇 뒤에서 작업대를 내려다보는 시점에 맞췄다.
   화면 오른쪽(+vx) → 로봇 -y,  화면 위쪽(+vy) → 로봇 +x(앞)
@@ -17,17 +19,20 @@ from dataclasses import dataclass
 import pybullet as pb
 import pybullet_data
 
+from sim import objects
+
 # ── 장면 크기와 위치 (m). 예비 시험 전 시작값이다. ──
 CENTER = (0.50, 0.00)        # 작업대 중심 = 시작 위치
 HALF = (0.15, 0.20)          # 중심에서 x, y 방향으로 움직일 수 있는 거리
-CUBE_HALF = 0.02             # 큐브 한 변 4cm
+CUBE_HALF = 0.02             # 기본 물체인 큐브 한 변 4cm
 CUBE_START = (0.45, 0.12)
+# 여러 개를 놓는 자리. 벌린 손가락(y축)이 옆 물체에 닿지 않게 앞뒤(x)로 떨어뜨린다.
+STARTS = (CUBE_START, (0.60, 0.12), (0.40, -0.03))
 ZONE_CENTER = (0.55, -0.12)
 ZONE_HALF = 0.05             # 목표 구역 한 변 10cm
 Z_TRAVEL = 0.20              # 평면 이동 높이 (grasptarget 기준)
-Z_GRASP = CUBE_HALF          # 집을 때 손끝 높이 = 큐브 중심
-Z_PLACE = CUBE_HALF + 0.005  # 놓을 때 큐브 바닥이 거의 닿는 높이
-LIFTED = 0.05                # 큐브가 처음보다 이만큼 높으면 들고 있다고 본다
+PLACE_GAP = 0.005            # 놓을 때는 집은 높이보다 이만큼 위에서 손가락을 연다
+LIFTED = 0.05                # 물체가 처음보다 이만큼 높으면 들고 있다고 본다
 
 # ── 물리 ──
 HZ = 240                     # PyBullet 기본 계산 주기
@@ -38,11 +43,15 @@ FRICTION = 1.5               # 큐브와 손가락 마찰. 미끄러지면 올�
 DOWN = pb.getQuaternionFromEuler((math.pi, 0.0, 0.0))  # 손끝이 아래, 손가락은 y축으로 열림
 HOME = (0.0, -0.3, 0.0, -2.2, 0.0, 1.9, 0.785)         # 역기구학 시작 자세
 
-# 집기·놓기 순서: (단계 이름, 손끝 목표 높이, 손가락 목표, 시간 s)
-GRAB_STEPS = (("descend", Z_GRASP, FINGER_OPEN, 0.8), ("close", Z_GRASP, FINGER_CLOSED, 0.5),
-              ("lift", Z_TRAVEL, FINGER_CLOSED, 0.8))
-RELEASE_STEPS = (("descend", Z_PLACE, FINGER_CLOSED, 0.8), ("open", Z_PLACE, FINGER_OPEN, 0.4),
-                 ("lift", Z_TRAVEL, FINGER_OPEN, 0.8))
+
+def action_steps(action, z_grasp):
+    """집기·놓기 순서: (단계 이름, 손끝 목표 높이, 손가락 목표, 시간 s). z_grasp는 물체 중심 높이."""
+    if action == "grab":
+        return (("descend", z_grasp, FINGER_OPEN, 0.8), ("close", z_grasp, FINGER_CLOSED, 0.5),
+                ("lift", Z_TRAVEL, FINGER_CLOSED, 0.8))
+    z_place = z_grasp + PLACE_GAP
+    return (("descend", z_place, FINGER_CLOSED, 0.8), ("open", z_place, FINGER_OPEN, 0.4),
+            ("lift", Z_TRAVEL, FINGER_OPEN, 0.8))
 
 
 def screen_to_robot(vx, vy):
@@ -54,22 +63,26 @@ def screen_to_robot(vx, vy):
 class SimState:
     """시뮬레이터 → 제어기·화면. 제어기는 holding과 busy만 쓴다."""
     tip: tuple            # 손끝(grasptarget) 위치 x, y, z
-    cube: tuple           # 큐브 중심 x, y, z
+    cube: tuple           # 물체 중심 x, y, z
     holding: bool
     busy: bool
     phase: str            # "" / "grab:descend" 같은 진행 단계
-    in_zone: bool         # 큐브 전체(모서리 포함)가 목표 구역 안 바닥에 있다
+    in_zone: bool         # 물체 전체(모서리 포함)가 목표 구역 안 바닥에 있다
     gripper_open: bool    # 손가락을 여는 명령 상태
     t: float              # 시뮬레이션 시간(s)
+    rest_z: float = CUBE_HALF  # 바닥에 바로 놓였을 때의 중심 높이. 들렸는지 판정하는 기준
+    name: str = "cube"    # 지금 다루는 물체 이름
+    boxes: tuple = ()     # 화면 지도용. 물체마다 (이름, 위에서 본 x 최소, y 최소, x 최대, y 최대)
 
 
 class PandaSim:
-    def __init__(self, gui=False):
+    def __init__(self, gui=False, obj="cube"):
         self.cid = pb.connect(pb.GUI if gui else pb.DIRECT)
         if self.cid < 0:
             raise RuntimeError("PyBullet 연결 실패")
         self._build_scene(gui)
-        self.reset()
+        self.items = []
+        self.set_objects(obj)
 
     # ── 장면 ──
     def _build_scene(self, gui):
@@ -93,12 +106,6 @@ class PandaSim:
                                    pb.JOINT_GEAR, [1, 0, 0], [0, 0, 0], [0, 0, 0], physicsClientId=c)
         pb.changeConstraint(gear, gearRatio=-1, erp=0.1, maxForce=50, physicsClientId=c)
 
-        shape = pb.createCollisionShape(pb.GEOM_BOX, halfExtents=[CUBE_HALF] * 3, physicsClientId=c)
-        look = pb.createVisualShape(pb.GEOM_BOX, halfExtents=[CUBE_HALF] * 3,
-                                    rgbaColor=[0.9, 0.3, 0.2, 1], physicsClientId=c)
-        self.cube = pb.createMultiBody(0.1, shape, look, [*CUBE_START, CUBE_HALF], physicsClientId=c)
-        pb.changeDynamics(self.cube, -1, lateralFriction=FRICTION, physicsClientId=c)
-
         # 목표 구역은 충돌 없는 얇은 판(보이기만 한다).
         zone = pb.createVisualShape(pb.GEOM_BOX, halfExtents=[ZONE_HALF, ZONE_HALF, 0.001],
                                     rgbaColor=[0.3, 0.85, 0.35, 0.6], physicsClientId=c)
@@ -115,16 +122,42 @@ class PandaSim:
                 pb.addUserDebugLine([*a, 0.002], [*b, 0.002], [0.6, 0.6, 0.6], 1.5,
                                     physicsClientId=c)
 
+    def set_objects(self, names):
+        """집을 물체(이름 하나 또는 여러 개)를 바꾸고 장면을 초기화한다."""
+        names = (names,) if isinstance(names, str) else tuple(names)
+        for name in names:
+            if name not in objects.OBJECTS:
+                raise ValueError(f"없는 물체: {name}. 가능한 이름: {', '.join(objects.NAMES)}")
+        if not 1 <= len(names) <= len(STARTS):
+            raise ValueError(f"물체는 1~{len(STARTS)}개까지 놓을 수 있습니다")
+        for _, body in self.items:
+            pb.removeBody(body, physicsClientId=self.cid)
+        self.items = [(name, objects.spawn(name, xy, FRICTION, self.cid))
+                      for name, xy in zip(names, STARTS)]
+        self.reset()
+
+    def _select(self, item):
+        self.name, self.cube = item
+        self.rest_z = objects.half_height(self.name)
+
+    def _nearest(self):
+        def distance(item):
+            pos = pb.getBasePositionAndOrientation(item[1], physicsClientId=self.cid)[0]
+            return math.dist(pos[:2], self.target[:2])
+        return min(self.items, key=distance)
+
     def reset(self):
-        """로봇 자세, 큐브, 진행 중인 동작을 처음으로 되돌린다."""
+        """로봇 자세, 물체, 진행 중인 동작을 처음으로 되돌린다."""
         c = self.cid
         for joint, angle in zip(self.arm, HOME, strict=True):
             pb.resetJointState(self.robot, joint, angle, physicsClientId=c)
         for f in self.fingers:
             pb.resetJointState(self.robot, f, FINGER_OPEN, physicsClientId=c)
-        pb.resetBasePositionAndOrientation(self.cube, [*CUBE_START, CUBE_HALF], [0, 0, 0, 1],
-                                           physicsClientId=c)
-        pb.resetBaseVelocity(self.cube, [0, 0, 0], [0, 0, 0], physicsClientId=c)
+        for (name, body), xy in zip(self.items, STARTS):
+            pb.resetBasePositionAndOrientation(body, [*xy, objects.half_height(name)], [0, 0, 0, 1],
+                                               physicsClientId=c)
+            pb.resetBaseVelocity(body, [0, 0, 0], [0, 0, 0], physicsClientId=c)
+        self._select(self.items[0])
         self.target = [CENTER[0], CENTER[1], Z_TRAVEL]
         self.finger = FINGER_OPEN
         self.v = (0.0, 0.0)
@@ -161,7 +194,9 @@ class PandaSim:
 
     def _start(self, action):
         self.action = action
-        self.steps = GRAB_STEPS if action == "grab" else RELEASE_STEPS
+        if action == "grab":
+            self._select(self._nearest())
+        self.steps = action_steps(action, self.rest_z)
         self.step_i, self.step_t = 0, 0.0
         self.z_from = self.target[2]
         self.v = (0.0, 0.0)
@@ -186,8 +221,8 @@ class PandaSim:
         pb.stepSimulation(physicsClientId=self.cid)
         self.t += h
         if not self.steps:
-            # 동작이 끝난 뒤에만 판정한다. 큐브를 놓치면 holding이 False가 된다.
-            self.holding = self._cube()[2] >= CUBE_HALF + LIFTED
+            # 동작이 끝난 뒤에만 판정한다. 물체를 놓치면 holding이 False가 된다.
+            self.holding = self._cube()[2] >= self.rest_z + LIFTED
 
     def _ik(self):
         angles = pb.calculateInverseKinematics(
@@ -205,15 +240,15 @@ class PandaSim:
                                      forces=[FINGER_FORCE] * len(self.fingers), physicsClientId=c)
 
     # ── 상태 ──
-    def _cube_in_zone(self):
-        """큐브 전체가 구역 안 바닥에 있는지. 돌아간 큐브는 모서리가 더 튀어나오므로 회전까지 본다."""
-        pos, quat = pb.getBasePositionAndOrientation(self.cube, physicsClientId=self.cid)
-        m = pb.getMatrixFromQuaternion(quat)
-        if pos[2] >= CUBE_HALF + 0.01:
-            return False
-        # 회전행렬 k행의 절댓값 합 × 반 변 = 중심에서 k축 방향으로 가장 먼 모서리까지의 거리
-        return all(abs(pos[k] - ZONE_CENTER[k]) + CUBE_HALF * sum(map(abs, m[3 * k:3 * k + 3]))
-                   <= ZONE_HALF for k in (0, 1))
+    def _bounds(self, item):
+        pos, quat = pb.getBasePositionAndOrientation(item[1], physicsClientId=self.cid)
+        return objects.bounds(item[0], pos, quat)
+
+    @staticmethod
+    def _in_zone(lo, hi):
+        """물체 전체가 구역 안 바닥에 있는지. 돌아가거나 넘어진 자세에서 실제로 차지하는 범위로 본다."""
+        return bool(lo[2] < 0.01 and all(lo[k] >= ZONE_CENTER[k] - ZONE_HALF and
+                                         hi[k] <= ZONE_CENTER[k] + ZONE_HALF for k in (0, 1)))
 
     def _cube(self):
         return pb.getBasePositionAndOrientation(self.cube, physicsClientId=self.cid)[0]
@@ -223,12 +258,16 @@ class PandaSim:
                               physicsClientId=self.cid)[4]
         cube = self._cube()
         phase = f"{self.action}:{self.steps[self.step_i][0]}" if self.steps else ""
+        bounds = {item: self._bounds(item) for item in self.items}
+        boxes = tuple((name, *map(float, lo[:2]), *map(float, hi[:2]))
+                      for (name, _), (lo, hi) in bounds.items())
         return SimState(tuple(tip), tuple(cube), self.holding, self.busy, phase,
-                        self._cube_in_zone(), self.finger == FINGER_OPEN, self.t)
+                        self._in_zone(*bounds[self.name, self.cube]), self.finger == FINGER_OPEN, self.t,
+                        self.rest_z, self.name, boxes)
 
 
 class DeliveryCounter:
-    """들고 있던 큐브를 놓은 뒤 목표 구역 안 바닥에 있으면 운반 1회로 센다."""
+    """들고 있던 물체를 놓은 뒤 목표 구역 안 바닥에 있으면 운반 1회로 센다."""
 
     def __init__(self):
         self.count = 0

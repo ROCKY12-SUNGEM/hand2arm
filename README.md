@@ -25,7 +25,8 @@
 | `control/follow.py` | 손 위치 추종 상태기계. 기준점, 주먹 클러치, 핀치 유지 후 집기·놓기 1회, 입력이 끊기면 정지 |
 | `vision/follow_demo.py` | 웹캠 + 추종 제어를 PyBullet 없이 가짜 그리퍼로 확인 |
 | `app.py` | 통합 실행: 웹캠 손동작 → 추종 제어 → PyBullet Panda. 오른쪽 패널에 인식 상태와 위에서 본 작업대 표시 |
-| `sim/robot.py` | PyBullet Panda 장면(큐브, 목표 구역)과 명령 실행. 화면 속도 → 손끝 목표 위치 → 역기구학, 집기·놓기 순서 진행, 큐브 높이로 잡음 판정 |
+| `sim/objects.py` | 집을 물체 7종의 모양·크기·방향. 한 줄을 추가하면 새 물체가 된다 |
+| `sim/robot.py` | PyBullet Panda 장면(물체, 목표 구역)과 명령 실행. 화면 속도 → 손끝 목표 위치 → 역기구학, 집기·놓기 순서 진행, 물체 높이로 잡음 판정 |
 | `sim/sim_keyboard.py` | 카메라 없이 방향키·Space로 큐브 운반 시험 (손 추종과 같은 명령 형식) |
 | `sim/tasks.py` | 집기·운반 자동 판정, 시도별 CSV 기록과 요약 |
 | `vision/collect.py` | 웹캠으로 라벨별 손 좌표 수집 (영상은 저장하지 않음) |
@@ -36,6 +37,7 @@
 | `experiments/convert_hagrid.py` | [HaGRIDv2](https://github.com/hukenovs/hagrid) 손 좌표를 우리 라벨 4종의 CSV로 변환 |
 | `tests/test_follow.py` | 웹캠 없이 도는 단위 테스트 (안전 규칙 24개) |
 | `tests/test_sim.py` | 창 없이(DIRECT) 도는 시뮬레이터 테스트 (이동 방향, 경계, 운반, 제어기 연결 9개) |
+| `tests/test_objects.py` | 물체 7종의 실제 운반, 두 물체 골라 집기, 물체 바꾸기, 예전 기록 보존 테스트 8개 |
 | `tests/test_tasks.py` | 판정 규칙, 기록 저장, 실제 운반 판정 테스트 14개 |
 | `tests/test_data.py` | 좌표 수집, CSV 저장, HaGRID 변환 테스트 7개 |
 | `tests/test_model.py` | 모델 저장, 학습, 파인튜닝, 웹캠 평가, 추가 제스처, 제어 연결 테스트 13개 |
@@ -93,6 +95,7 @@ VS Code에서는 `Hand2Arm` 폴더를 열고 **Python: Select Interpreter**에�
 .\.venv\Scripts\python.exe tests\test_follow.py -v           # 인식 규칙·추종 제어 테스트 24개
 .\.venv\Scripts\python.exe tests\test_sim.py -v              # 시뮬레이터 테스트 9개 (창 없음)
 .\.venv\Scripts\python.exe tests\test_tasks.py -v            # 운반 판정·기록 테스트 14개
+.\.venv\Scripts\python.exe tests\test_objects.py -v          # 물체별 운반 테스트 8개
 .\.venv\Scripts\python.exe tests\test_data.py -v             # 수집·변환 테스트 7개
 .\.venv\Scripts\python.exe tests\test_preprocess.py -v       # 정규화 테스트 7개
 .\.venv\Scripts\python.exe tests\test_model.py -v            # 모델·학습·평가 테스트 13개
@@ -119,6 +122,27 @@ VS Code에서는 `Hand2Arm` 폴더를 열고 **Python: Select Interpreter**에�
 ```
 
 `Enter`를 누르면 장면이 초기화되고 60초가 시작된다. 큐브를 5cm 이상 들어 1초 유지한 뒤, 구역에 놓고 그리퍼가 빠진 다음 **큐브 전체**가 2초 머물면 성공이다. 측정 중 `R`이나 `Q`는 실패 1회로 남고, 일시정지해도 60초는 계속 흐른다. 기록은 `data/private/trials.csv`에 저장되며 커밋되지 않는다. 이름 대신 `P1` 같은 참가자 코드만 받는다.
+
+### 집을 물체 바꾸기 (③, ④)
+
+```powershell
+.\.venv\Scripts\python.exe app.py --classifier trained --object duck
+.\.venv\Scripts\python.exe app.py --classifier trained --object duck mug   # 동시에 3개까지
+```
+
+| 이름 | 물체 | 크기(앞뒤 × 쥐는 폭 × 높이, cm) |
+|---|---|---|
+| `cube` | 빨간 큐브 (기본) | 4 × 4 × 4 |
+| `can` | 파란 캔 | 5 × 5 × 7 |
+| `ball` | 축구공 | 5 × 5 × 5 |
+| `jenga` | 젠가 블록 | 7 × 3 × 2 |
+| `lego` | 레고 블록 | 4.1 × 4.1 × 3 |
+| `duck` | 오리 | 6.6 × 4.6 × 6.2 |
+| `mug` | 머그컵 | 5.5 × 3.7 × 4.5 |
+
+실행 중에 `O`를 누르면 다음 물체로 바뀌고 장면이 초기화된다. 시도 중에는 바뀌지 않는다. 기록은 물체별로 따로 집계한다.
+
+여러 개를 놓으면 핀치할 때 **그리퍼에서 가장 가까운 물체**를 집는다. 시도는 그중 하나만 운반해도 성공이고 `duck+mug`처럼 기록된다. `O`를 누르면 물체 하나만 놓인 장면으로 바뀐다.
 
 ### 학습용 좌표 모으기
 
@@ -177,6 +201,7 @@ HaGRID test(1,600개, 학습에 없는 사람)에서 macro F1은 0.992다. 정�
 | Esc | 종료 | 일시정지 | 일시정지 (P도 가능) | 일시정지 (로봇도 멈춤) |
 | R | | 초기화 | 초기화 | 초기화 (로봇·큐브 원위치) |
 | Enter | | | 시도 시작 | 시도 시작 |
+| O | | | 다음 물체 | 다음 물체 |
 | 방향키 / Space | | | 이동 / 집기·놓기 | |
 | N / P | 관절 번호 / 좌표 출력 (`--lab`) | | | |
 

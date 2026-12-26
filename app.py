@@ -10,10 +10,11 @@ follow_demo.py의 가짜 그리퍼 자리에 진짜 시뮬레이터가 들어간
     .\\.venv\\Scripts\\python.exe app.py --no-gui     # PyBullet 창 없이 (오른쪽 패널 지도만)
     .\\.venv\\Scripts\\python.exe app.py --classifier trained          # 직접 학습한 모델로 조작
     .\\.venv\\Scripts\\python.exe app.py --player P1 --hand right   # 시도 결과를 CSV로 저장
+    .\\.venv\\Scripts\\python.exe app.py --object duck mug   # 집을 물체 1~3개 (실행 중 O로 다음 물체)
     .\\.venv\\Scripts\\python.exe app.py --check      # 카메라·창 없이 빈 화면 정지 검사
 
 조작: 손바닥 펴기 = 추종, 핀치 유지 = 집기/놓기, 주먹 = 추종 해제(손 옮기기)
-키(웹캠 창 또는 PyBullet 창): Enter 시도 시작(장면 초기화 후 60초), Q 종료, Esc 일시정지, R 초기화
+키(웹캠 창 또는 PyBullet 창): Enter 시도 시작(장면 초기화 후 60초), O 다음 물체, Q 종료, Esc 일시정지, R 초기화
 """
 
 import argparse
@@ -23,7 +24,7 @@ import cv2
 import numpy as np
 
 from control.follow import FollowController
-from sim import robot as R
+from sim import objects, robot as R
 from sim.robot import DeliveryCounter, PandaSim
 from sim.tasks import TrialSession, player_code
 from vision.hand_input import from_result
@@ -54,7 +55,7 @@ def draw_panel(height, msg, cmd, st, deliveries, paused, trial=""):
         text(174, f"Robot  {st.phase.upper()}", ORANGE)
     else:
         text(174, f"Robot  {'HOLDING' if st.holding else 'EMPTY'}", ORANGE if st.holding else GREEN)
-    text(200, f"Delivered {deliveries}   cube in zone: {'YES' if st.in_zone else 'no'}")
+    text(200, f"Delivered {deliveries}   {st.name} in zone: {'YES' if st.in_zone else 'no'}")
 
     text(226, trial, GREEN if trial.startswith("SUCCESS") else ORANGE)
 
@@ -71,11 +72,15 @@ def draw_panel(height, msg, cmd, st, deliveries, paused, trial=""):
                   px(R.CENTER[0] - R.HALF[0], R.CENTER[1] - R.HALF[1]), GRAY, 1)
     zx, zy, zh = *R.ZONE_CENTER, R.ZONE_HALF
     cv2.rectangle(panel, px(zx + zh, zy + zh), px(zx - zh, zy - zh), (80, 170, 70), -1)
-    c, h = px(*st.cube[:2]), max(3, int(R.CUBE_HALF * scale))
-    cv2.rectangle(panel, (c[0] - h, c[1] - h), (c[0] + h, c[1] + h), (60, 80, 230), -1)
+    for name, x0, y0, x1, y1 in st.boxes:
+        cv2.rectangle(panel, px(x1, y1), px(x0, y0), (60, 80, 230), -1)
+        if len(st.boxes) > 1:
+            left, bottom = px(x0, y1)
+            cv2.putText(panel, name, (left, bottom + 14), cv2.FONT_HERSHEY_SIMPLEX, 0.42, WHITE, 1,
+                        cv2.LINE_AA)
     cv2.drawMarker(panel, px(*st.tip[:2]), ORANGE if st.holding else WHITE,
                    cv2.MARKER_CROSS, 26, 2)
-    text(top + size + 28, "Enter trial  Q quit  Esc pause  R reset", scale=0.48)
+    text(top + size + 28, "Enter trial  O object  R reset  Esc pause  Q quit", scale=0.42)
     return panel
 
 
@@ -127,13 +132,14 @@ def check(classifier="baseline", model_path=None):
         sim.close()
 
 
-def run(camera, gui, player=None, hand="-", classifier="baseline", model_path=None):
+def run(camera, gui, player=None, hand="-", classifier="baseline", model_path=None,
+        obj=("cube",)):
     import pybullet as pb
 
     mp, recognizer = make_recognizer()
     read, ctrl, name = make_reader(classifier, model_path)
-    sim, deliveries = PandaSim(gui=gui), DeliveryCounter()
-    trials, start_trial = TrialSession(player, hand, classifier=name), False
+    sim, deliveries = PandaSim(gui=gui, obj=obj), DeliveryCounter()
+    trials, start_trial = TrialSession(player, hand, classifier=name, obj=objects.label(obj)), False
     cap = cv2.VideoCapture(camera)
     title = "Hand2Arm"
     try:
@@ -190,7 +196,7 @@ def run(camera, gui, player=None, hand="-", classifier="baseline", model_path=No
                     for code, flag in pb.getKeyboardEvents(physicsClientId=sim.cid).items():
                         if flag & pb.KEY_WAS_TRIGGERED:
                             keys.add({27: "esc", pb.B3G_RETURN: "enter",
-                                      ord("q"): "q", ord("r"): "r"}.get(code, ""))
+                                      ord("q"): "q", ord("r"): "r", ord("o"): "o"}.get(code, ""))
                 if "q" in keys or cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE) < 1:
                     break
                 if "esc" in keys:
@@ -199,7 +205,14 @@ def run(camera, gui, player=None, hand="-", classifier="baseline", model_path=No
                     trials.abort(now_s, "reset")
                 if "enter" in keys and not trials.active:
                     start_trial = True
-                if "r" in keys or start_trial:
+                change = "o" in keys and not trials.active and not start_trial
+                if change:  # 시도 중에는 바꾸지 않는다. 한 시도는 한 물체로 끝낸다
+                    sim.set_objects(objects.next_name(sim.name))
+                    trials.info["object"] = sim.name
+                    st = sim.state()
+                    deliveries.update(st)  # 들고 있던 물체가 사라진 것을 운반으로 세지 않게 맞춘다
+                    print(f"{now_ms} ms  물체: {sim.name}")
+                if "r" in keys or start_trial or change:
                     ctrl.reset()
                     if ctrl.paused:
                         ctrl.toggle_pause()
@@ -221,9 +234,13 @@ def main():
                         help="baseline: 기본 분류 + 거리 규칙, trained: 직접 학습한 모델")
     parser.add_argument("--model", help="가중치 파일. 없으면 finetuned.pt, 그다음 hagrid.pt. "
                                          "models\\gestures.pt는 추가 제스처의 이름도 표시한다")
+    parser.add_argument("--object", nargs="+", choices=objects.NAMES, default=["cube"],
+                        help="집을 물체 1~3개. 예: --object duck mug")
     parser.add_argument("--player", help="참가자 코드(P1 등). 주면 시도 결과를 CSV에 저장한다")
     parser.add_argument("--hand", choices=("left", "right"), help="실제로 쓰는 손. --player와 함께 쓴다")
     options = parser.parse_args()
+    if len(options.object) > len(R.STARTS):
+        parser.error(f"--object는 {len(R.STARTS)}개까지 쓸 수 있습니다")
     if options.player:
         try:
             player_code(options.player)
@@ -237,7 +254,7 @@ def main():
         check(options.classifier, options.model)
     else:
         run(options.camera, not options.no_gui, options.player, options.hand or "-",
-            options.classifier, options.model)
+            options.classifier, options.model, options.object)
 
 
 if __name__ == "__main__":
