@@ -78,7 +78,9 @@ class DeliveryJudge:
                 self.lifted = True
         elif self.up_since is not None:
             self.up_since = None
-            if not st.phase.startswith("release"):  # 놓기 동작 없이 내려왔다
+            # --lift manual에서는 쥔 채로 천천히 내린다. 떨어뜨린 것이 아니다.
+            lowering = st.holding and not st.phase
+            if not lowering and not st.phase.startswith("release"):  # 놓기 동작 없이 내려왔다
                 self.lifted = False
                 if not st.phase:                    # 집는 도중의 실패는 아래에서 grab_missed로 센다
                     self.drops += 1
@@ -87,9 +89,11 @@ class DeliveryJudge:
         # 집기·놓기 동작이 막 끝난 프레임에서 결과를 본다.
         if self.prev_phase and not st.phase:
             if self.prev_phase.startswith("grab"):
-                if not up:
+                if not (up or st.holding):  # manual은 닫기만 하므로 아직 들리지 않았을 수 있다
                     self.grab_misses += 1
                     self.problem = "grab_missed"
+            elif not self.prev_phase.startswith("release"):
+                pass  # 취소·충돌 뒤 올라오는 동작은 집기도 놓기도 아니다
             elif not self.lifted:
                 self.problem = "lift_short"
             elif not st.in_zone:
@@ -110,7 +114,7 @@ class DeliveryJudge:
         if elapsed >= TIME_LIMIT:
             if placed or (self.lifted and st.phase.startswith("release")):
                 return self.finish(now, "late_place")
-            return self.finish(now, "still_holding" if up else self.problem)
+            return self.finish(now, "still_holding" if up or st.holding else self.problem)
         return None
 
 

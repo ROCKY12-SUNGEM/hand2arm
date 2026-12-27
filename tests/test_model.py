@@ -214,6 +214,16 @@ class ModelTest(unittest.TestCase):
         c = self.classifier(Fixed("fist"))        # 손끝이 붙어 있어도 모델이 아니라면 핀치가 아니다
         self.assertEqual(c.classify(make_hand("pinch"), 0, 640, 480).label, "fist")
 
+    def test_pinch_limit_rejects_almost_touching(self):
+        c = self.classifier(Fixed("pinch"))
+        for gap, expected in ((0.18, "pinch"), (0.26, "no_gesture")):  # 0.26은 웹캠에서 오인식한 간격이다
+            xyz = make_hand("pinch")
+            palm = np.linalg.norm((xyz[9, :2] - xyz[0, :2]) * [640, 480])
+            xyz[4, :2] = xyz[8, :2] + [gap * palm / 640, 0]
+            msg = c.classify(xyz, 0, 640, 480)
+            self.assertAlmostEqual(msg.pinch_ratio, gap, places=3)
+            self.assertEqual(msg.label, expected)
+
     def test_extra_gestures_are_named_but_only_stop_robot(self):
         self.assertEqual(ALL_LABELS[:4], LABELS)      # 조작용 라벨의 번호는 바뀌지 않는다
         ctrl, t = FollowController(require_trained=True), 0

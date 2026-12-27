@@ -16,6 +16,9 @@ DEADBAND = 0.004     # 기준점에서 이만큼(화면 비율) 벗어나기 전
 STALE_MS = 250       # 마지막 입력이 이보다 오래되면 정지한다.
 CONFIRM_MS = 300     # 핀치를 이만큼 유지해야 집기·놓기를 한 번 요청한다.
 MIN_SCORE = 0.60     # 학습 모델 점수 하한.
+LIFT_SPEED = 0.08    # --lift manual에서 엄지로 올리고 내리는 속도(m/s).
+THUMB_MS = 200       # 엄지 모양을 이만큼 유지해야 움직인다. 손 모양을 바꾸는 도중의 오인식을 거른다.
+THUMBS = {"like": 1, "dislike": -1}  # 엄지 위 = 올라감, 엄지 아래 = 내려감
 
 
 @dataclass
@@ -27,9 +30,10 @@ class Command:
     stop: bool = True
     reset: bool = False
     status: str = ""
+    vz: float = 0.0            # 위쪽 +. --lift manual에서만 쓴다
 
     def to_dict(self):
-        return {"vx": self.vx, "vy": self.vy, "action": self.action,
+        return {"vx": self.vx, "vy": self.vy, "vz": self.vz, "action": self.action,
                 "stop": self.stop, "reset": self.reset}
 
 
@@ -40,14 +44,19 @@ class FollowController:
       anchor     : 직전 기준 손바닥 위치. None이면 다음 palm에서 새로 잡고 첫 이동량은 0
       armed      : 손을 편 뒤에만 True. 핀치 요청을 한 번 보내면 False로 돌아간다
       pinch_since: 현재 핀치가 시작된 시각. 끊기면 None (요청 취소)
+    manual_lift=True(--lift manual)일 때만 쓰는 변수
+      engaged    : 손을 한 번 편 뒤 True. 손을 잃으면 False라서, 다시 펴기 전에는 엄지로 움직이지 않는다
+      thumb      : (엄지 모양, 시작 시각). 다른 모양이 끼면 None
+    이때 step의 holding에는 '그리퍼가 닫혀 있는지'를 넣는다. 핀치가 닫기와 열기를 번갈아 요청한다.
     """
 
     def __init__(self, gain=GAIN, max_speed=MAX_SPEED, deadband=DEADBAND,
                  stale_ms=STALE_MS, confirm_ms=CONFIRM_MS, min_score=MIN_SCORE,
-                 require_trained=False):
+                 require_trained=False, manual_lift=False):
         self.gain, self.max_speed, self.deadband = gain, max_speed, deadband
         self.stale_ms, self.confirm_ms, self.min_score = stale_ms, confirm_ms, min_score
         self.require_trained = require_trained  # True면 학습 모델의 pinch만 동작시킨다
+        self.manual_lift = manual_lift
         self.paused = False
         self._reset_pending = False
         self._clear()
@@ -69,12 +78,15 @@ class FollowController:
         self.armed = False
         self.pinch_since = None
         self.hand = None
+        self.engaged = False
+        self.thumb = None
 
     def _halt(self, status, keep_armed=True):
         """평면 정지. 기준점과 대기 중인 핀치는 지운다. 그리퍼는 건드리지 않는다."""
         self.anchor = None
         self.prev_t = None
         self.pinch_since = None
+        self.thumb = None
         if not keep_armed:
             self.armed = False
         return Command(stop=True, status=status)
@@ -116,12 +128,15 @@ class FollowController:
             return self._pinch(frame, holding)
         if frame.label == "fist":
             return self._halt("CLUTCH")
+        if self.manual_lift and frame.gesture in THUMBS:
+            return self._thumb(frame)
         # no_gesture: 정지만 한다. 펴기→핀치 사이 전환 구간이므로 armed는 유지한다.
         return self._halt("OTHER")
 
     def _follow(self, frame):
-        self.armed = True
+        self.armed = self.engaged = True
         self.pinch_since = None
+        self.thumb = None
         palm = np.asarray(frame.palm_xy, dtype=np.float64)
         if self.anchor is None:
             self.anchor, self.prev_t = palm, frame.t_ms
@@ -141,7 +156,23 @@ class FollowController:
         self.anchor = palm
         return Command(vx=float(v[0]), vy=float(v[1]), stop=False, status="FOLLOW")
 
+    def _thumb(self, frame):
+        """엄지 위·아래를 유지하는 동안 높이만 바꾼다. 어디까지 움직일지는 시뮬레이터가 제한한다."""
+        thumb = self.thumb
+        cmd = self._halt("OPEN HAND FIRST")  # 기준점과 대기 중인 핀치를 지운다
+        if not self.engaged:
+            return cmd
+        if thumb is None or thumb[0] != frame.gesture:
+            thumb = (frame.gesture, frame.t_ms)
+        self.thumb = thumb
+        if frame.t_ms - thumb[1] < THUMB_MS:
+            cmd.status = "THUMB HOLD"
+            return cmd
+        up = THUMBS[frame.gesture]
+        return Command(vz=up * LIFT_SPEED, stop=False, status="UP" if up > 0 else "DOWN")
+
     def _pinch(self, frame, holding):
+        self.thumb = None
         self.anchor = None  # 핀치가 시작되면 평면 이동을 멈춘다.
         self.prev_t = None
         if self.require_trained and frame.source != "trained":

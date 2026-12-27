@@ -5,6 +5,7 @@
 
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -12,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from control.follow import Command  # noqa: E402
 from sim import robot as R  # noqa: E402
 from sim.robot import DeliveryCounter, PandaSim  # noqa: E402
+from sim.sim_keyboard import MAX_SPEED, read_keys  # noqa: E402
 
 
 def move(sim, vx, vy, seconds):
@@ -51,6 +53,41 @@ class PandaSimTest(unittest.TestCase):
 
     def setUp(self):
         self.sim.reset()
+
+    def test_view_keys(self):
+        with patch.object(R.pb, "resetDebugVisualizerCamera") as camera:
+            for key, view in zip("1vv3v2", "121322", strict=True):
+                self.sim.view_key(key)
+                camera.assert_called_with(*R.VIEWS[view], physicsClientId=self.sim.cid)
+
+    def test_guide(self):
+        sim = self.sim
+        st = go_to(sim, R.CUBE_START)
+        with patch.object(R.pb, "addUserDebugLine", side_effect=[1, 2, 3, 1, 2, 3]) as line, \
+                patch.object(R.pb, "removeUserDebugItem") as remove:
+            sim._guide(st)
+            start, end, color = line.call_args.args[:3]
+            self.assertEqual(end, st.tip)
+            self.assertAlmostEqual(start[2], 2 * R.CUBE_HALF + 0.003, delta=0.001)
+            sim._guide(sim.step(Command(action="grab")))
+            self.assertEqual(remove.call_count, 3)
+            st = sim.step(Command(), 3.0)
+            self.assertTrue(st.holding)
+            sim._guide(st)
+            self.assertAlmostEqual(line.call_args.args[0][2], 0.003, delta=0.001)
+            self.assertNotEqual(line.call_args.args[2], color)
+        sim.guide_ids.clear()
+
+    def test_precision_keys(self):
+        pb = R.pb
+        keys = {pb.B3G_RIGHT_ARROW: pb.KEY_IS_DOWN}
+        self.assertEqual(read_keys(keys, False, False)[0].vx, MAX_SPEED)
+        keys[pb.B3G_SHIFT] = pb.KEY_IS_DOWN
+        self.assertEqual(read_keys(keys, False, False)[0].vx, MAX_SPEED / 5)
+        keys[pb.B3G_UP_ARROW] = pb.KEY_IS_DOWN
+        cmd = read_keys(keys, False, False)[0]
+        self.assertAlmostEqual((cmd.vx**2 + cmd.vy**2)**0.5, MAX_SPEED / 5)
+        self.assertTrue(read_keys({pb.B3G_SHIFT: pb.KEY_IS_DOWN}, False, False)[0].stop)
 
     def test_start_pose(self):
         st = self.sim.step(Command(), 0.5)

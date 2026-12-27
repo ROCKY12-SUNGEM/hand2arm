@@ -13,7 +13,7 @@ FINETUNED, PRETRAINED = ROOT / "models" / "finetuned.pt", ROOT / "models" / "hag
 
 # 보조 검사. 모델이 pinch라고 해도 손끝이 이만큼 떨어져 있으면 받지 않는다.
 # 반대로 손끝이 붙어 있어도 모델이 pinch라고 하지 않으면 집지 않는다(최종 요건은 모델 판정).
-PINCH_MAX_RATIO = 0.30
+PINCH_MAX_RATIO = 0.20  # 기존 거리 규칙과 같은 값. 0.30에서는 닿기 직전의 손을 핀치로 받았다(D47)
 
 
 class TrainedClassifier:

@@ -186,7 +186,7 @@ class FollowTest(unittest.TestCase):
         self.assertEqual(self.c.step(frame("palm", 66), 66).status, "ANCHOR")
 
     def test_command_dict_matches_plan(self):
-        self.assertEqual(set(self.c.step(None, 0).to_dict()), {"vx", "vy", "action", "stop", "reset"})
+        self.assertEqual(set(self.c.step(None, 0).to_dict()), {"vx", "vy", "vz", "action", "stop", "reset"})
 
 
 if __name__ == "__main__":

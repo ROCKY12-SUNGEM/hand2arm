@@ -7,6 +7,7 @@
 
 import multiprocessing as mp
 import queue
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,9 +17,10 @@ import numpy as np
 from sim import objects
 from sim.camera import HEIGHT, WIDTH, Camera
 from sim.robot import ZONE_HALF, PandaSim
+from sim.vision_pick import MIN_SCORE
 
 MODEL = Path(__file__).resolve().parents[1] / "models" / "objects.onnx"
-MIN_SCORE = 0.50
+MAX_AGE = 0.5  # 장면을 보낸 시점부터 결과를 사용할 수 있는 시간(초)
 OVERLAP = 0.50  # 같은 물체에 겹친 상자를 하나로 합치는 기준(IoU)
 
 
@@ -78,7 +80,7 @@ def _work(path, zone_half, requests, replies):
                 sim.set_objects(names)
             sim.apply_scene(scene)
             rgb, _ = detector.camera.render(sim.cid)
-            replies.put(("found", (scene["id"], detector(rgb), rgb)))
+            replies.put(("found", (scene["id"], detector(rgb), rgb, scene["sent"])))
         sim.close()
     except Exception as e:  # 앱이 이유를 표시하고 인식 없이 계속 돌게 한다
         replies.put(("error", f"{type(e).__name__}: {e}"))
@@ -97,11 +99,16 @@ class DetectorProcess:
         self.process.start()
         self.waiting, self.scene_id, self.error = True, 0, None  # ready를 받을 때까지 기다린다
         self.found, self.image = [], None
+        self.sent = None
 
     def clear(self):
         """물체를 바꾸거나 초기화했을 때. 그 전에 보낸 장면의 결과는 버린다."""
         self.scene_id += 1
-        self.found = []
+        self.found, self.image, self.sent = [], None, None
+
+    @property
+    def stale(self):
+        return self.sent is None or time.monotonic() - self.sent > MAX_AGE
 
     def update(self, sim):
         """매 프레임 부른다. 새 결과가 왔으면 True."""
@@ -113,14 +120,16 @@ class DetectorProcess:
                 if kind == "error":
                     self.error, self.found = data, []
                 elif kind == "found" and data[0] == self.scene_id:
-                    _, self.found, self.image = data
+                    _, self.found, self.image, self.sent = data
                     new = True
         except queue.Empty:
             pass
         if self.error is None and not self.process.is_alive():
             self.error, self.found = "인식 프로세스가 끝났습니다", []
+        if self.stale or self.error:
+            self.found = []
         if self.error is None and not self.waiting:
-            self.requests.put({**sim.scene(), "id": self.scene_id})
+            self.requests.put({**sim.scene(), "id": self.scene_id, "sent": time.monotonic()})
             self.waiting = True
         return new
 

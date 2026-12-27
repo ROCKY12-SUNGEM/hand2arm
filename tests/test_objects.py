@@ -42,6 +42,37 @@ class ObjectTest(unittest.TestCase):
                 self.assertLessEqual(hi[1] - lo[1], 0.06)
                 self.assertLess(max(hi - lo), 2 * R.ZONE_HALF)
 
+    def test_table_scene(self):
+        sim = self.sim
+        sim.set_objects(R.DEFAULT_OBJECTS)
+        sim.step(None, 1.0)
+        # 상판과 바닥을 구분하고, 세 물체가 서로 기대지 않고 상판에 놓이는지 확인한다.
+        self.assertEqual(len(sim.items), 7)
+        self.assertEqual(len(sim.goals), 3)
+        for (_, body), xy in zip(sim.items, R.SORT_STARTS, strict=True):
+            contacts = pb.getContactPoints(bodyA=body, physicsClientId=sim.cid)
+            self.assertEqual({p[2] for p in contacts}, {sim.table})
+            self.assertAlmostEqual(contacts[0][6][2], 0, delta=0.001)
+            pos = pb.getBasePositionAndOrientation(body, physicsClientId=sim.cid)[0]
+            self.assertLess(math.dist(pos[:2], xy), 0.002)
+        self.assertFalse(sim._in_zone((*R.ZONE_CENTER, -R.TABLE_HEIGHT),
+                                     (*R.ZONE_CENTER, -R.TABLE_HEIGHT + 0.04)))
+
+    def test_table_delivery(self):
+        for i, (xy, name) in enumerate(zip(R.SORT_STARTS, R.DEFAULT_OBJECTS, strict=True)):
+            with self.subTest(name=name):
+                self.sim.set_objects(R.DEFAULT_OBJECTS)
+                go_to(self.sim, xy)
+                st = self.sim.step(Command(action="grab"), 3.0)
+                self.assertTrue(st.holding)
+                self.assertEqual(st.name, name)
+                goal = i % 3
+                go_to(self.sim, self.sim.centers[goal])
+                st = self.sim.step(Command(action="release"), 3.0)
+                self.assertTrue(st.in_zone and not st.holding)
+                self.assertTrue(pb.getContactPoints(self.sim.cube, self.sim.goals[goal],
+                                                    physicsClientId=self.sim.cid))
+
     def test_rests_still(self):
         for name in objects.NAMES:
             with self.subTest(name):
