@@ -84,7 +84,6 @@ Windows x64와 Python 3.13 기준이며 GPU는 필요 없습니다. PyBullet을 
 ```powershell
 git clone https://github.com/ROCKY12-SUNGEM/hand2arm.git
 cd hand2arm
-git switch feature/yolo-detector   # main에 합치기 전까지 필요
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 Invoke-WebRequest -Uri "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/latest/gesture_recognizer.task" -OutFile "gesture_recognizer.task"
