@@ -194,8 +194,20 @@ MediaPipe의 기본 손 모양에는 집기에 쓸 핀치가 없어 모델을 �
 - 안전 정지와 바구니가 있는 작업대는 자동 테스트만 통과했고, 웹캠으로는 아직 확인하지 않았습니다.
 - 안전 정지는 시뮬레이터용이며 실제 로봇의 비상 정지를 대신하지 않습니다.
 
-## 자료와 라이선스
+## 라이선스
 
-- 손 좌표는 [HaGRIDv2](https://github.com/hukenovs/hagrid)를 사용했습니다. 가공한 자료를 공개하려면 [HaGRID 라이선스](https://github.com/hukenovs/hagrid/blob/master/license/en_us.pdf)를 확인하세요.
-- [Ultralytics YOLO](https://github.com/ultralytics/ultralytics)와 이것으로 학습한 모델에는 AGPL-3.0이 적용됩니다.
-- 웹캠 영상은 저장하지 않습니다. 수집한 좌표, 측정 기록, 모델 파일은 저장소에 올리지 않습니다.
+Copyright (C) 2026 dyuun1127
+
+이 저장소의 코드와 문서는 [AGPL-3.0](LICENSE)으로 공개합니다. 누구나 쓰고 고칠 수 있지만, 고친 것을 배포하거나 네트워크 서비스로 제공할 때는 소스 코드도 같은 라이선스로 공개해야 합니다. YOLO 학습 코드가 AGPL-3.0인 Ultralytics를 사용하므로 저장소 전체를 같은 라이선스로 맞췄습니다.
+
+아래 자료는 저장소에 넣지 않았으며 각자의 라이선스를 따릅니다.
+
+| 자료 | 쓰는 곳 | 라이선스 |
+|---|---|---|
+| [Ultralytics YOLO11n](https://github.com/ultralytics/ultralytics) | 물체 인식 학습. 이것으로 학습한 모델 포함 | AGPL-3.0 |
+| [HaGRIDv2](https://github.com/hukenovs/hagrid) | 손 모양 모델의 학습 자료 | [자체 라이선스](https://github.com/hukenovs/hagrid/blob/master/license/en_us.pdf) (CC BY-SA 4.0을 고친 것) |
+| [egocentric-xr-hand-gestures](https://huggingface.co/datasets/travis-moore/egocentric-xr-hand-gestures) | 손 모양 분석 실험 | CC BY 4.0 |
+| [MediaPipe](https://github.com/google-ai-edge/mediapipe) | 손 관절 인식 | Apache-2.0 |
+| [PyBullet](https://github.com/bulletphysics/bullet3) | 시뮬레이터 | zlib. 함께 설치되는 Franka Panda 모델은 Apache-2.0 |
+
+웹캠 영상은 저장하지 않습니다. 수집한 좌표, 측정 기록, 모델 파일은 저장소에 올리지 않습니다.
