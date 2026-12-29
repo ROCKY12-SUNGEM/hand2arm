@@ -1,7 +1,7 @@
 """손 모양 분류기 학습과 평가.
 
-    .\\.venv\\Scripts\\python.exe vision\\train.py pretrain            # HaGRID로 사전학습 → models/hagrid.pt
-    .\\.venv\\Scripts\\python.exe vision\\train.py gestures            # 추가 제스처까지 11종 학습 → models/gestures.pt
+    .\\.venv\\Scripts\\python.exe vision\\train.py pretrain --epochs 50  # HaGRID로 사전학습 → models/hagrid.pt
+    .\\.venv\\Scripts\\python.exe vision\\train.py gestures --epochs 50  # 추가 제스처까지 11종 학습 → models/gestures.pt
     .\\.venv\\Scripts\\python.exe vision\\train.py finetune            # 내 웹캠 데이터로 이어 학습 → models/finetuned.pt
     .\\.venv\\Scripts\\python.exe vision\\train.py test                # 저장한 모델을 HaGRID test로 최종 평가
     .\\.venv\\Scripts\\python.exe vision\\train.py webcam              # collect.py로 모은 좌표로 손별 평가 (학습하지 않음)

@@ -10,7 +10,8 @@ from dataclasses import asdict, dataclass
 import numpy as np
 
 LABELS = ("palm", "pinch", "fist", "no_gesture")
-# 이름만 알아보는 제스처(HaGRID 이름). 로봇 동작은 없고, 제어에는 no_gesture(정지)로 전달한다.
+# 추가 제스처(HaGRID 이름). label은 no_gesture(정지)로 전달하고, 이름은 HandFrame.gesture에 따로 담는다.
+# --lift manual에서만 like와 dislike로 높이를 조절한다. 나머지는 화면에 이름만 표시한다.
 GESTURES = ("peace", "like", "dislike", "one", "three", "rock", "call")
 
 # 기본 방식의 시작값. 웹캠 예비 시험 뒤 조정한다.
@@ -34,7 +35,7 @@ class HandFrame:
     valid: bool = False                    # 이 방식의 판정을 믿어도 되는지
     palm_xy: tuple[float, float] | None = None  # 화면 기준 0~1, 오른쪽 +x, 아래 +y
     pinch_ratio: float | None = None
-    gesture: str | None = None             # GESTURES 중 하나. 화면 표시용이며 제어에는 쓰지 않는다
+    gesture: str | None = None             # GESTURES 중 하나. 화면 표시용. --lift manual은 like·dislike를 높이 조절에 쓴다
 
     def to_dict(self):
         return asdict(self)

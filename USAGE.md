@@ -186,7 +186,7 @@ PyBullet 창을 한 번 클릭한 뒤 조작한다. Ctrl + 왼쪽 끌기로 회�
 
 로봇 맞은편의 가상 카메라 사진에서 YOLO가 물체를 찾고, 그 결과로 집을 물체와 내려갈 높이를 정한다. 켜지 않으면 시뮬레이터가 아는 위치를 쓴다. 들었는지, 구역 안인지의 판정은 항상 시뮬레이터가 한다.
 
-`models/objects.onnx`가 있으면 다음 중 하나로 실행한다.
+[릴리스](https://github.com/ROCKY12-SUNGEM/hand2arm/releases/tag/models-v1)에서 `objects.onnx`를 받아 `models` 폴더에 넣고 다음 중 하나로 실행한다.
 
 ```powershell
 .\.venv\Scripts\python.exe sim\sim_keyboard.py --detector yolo
@@ -199,7 +199,7 @@ PyBullet 창을 한 번 클릭한 뒤 조작한다. Ctrl + 왼쪽 끌기로 회�
 
 고정 중에는 같은 종류가 클릭 당시 위치에서 3cm 이내에 다시 검출되어야 한다. 대상이 사라지거나 점수가 0.50 미만이거나 장면 전송 후 0.5초가 지나면 새 집기를 차단한다. 초기화하거나 물체를 변경하면 이전 검출과 고정을 지운다. 이미 든 물체는 검출이 끊겨도 놓을 수 있다. 선택 창을 닫으면 앱도 종료된다.
 
-모델이 없는 경우에만 아래 학습 절차를 진행한다.
+모델을 직접 만들려면 아래 학습 절차를 진행한다.
 
 ```powershell
 # 준비 (한 번만). 학습용 패키지가 앱의 OpenCV와 충돌하지 않게 가상환경을 따로 만든다. NVIDIA GPU 기준
@@ -215,7 +215,7 @@ python -m venv .venv-yolo
 
 시험 사진 400장의 물체 954개를 모두 맞게 찾았고 위치 오차는 중앙값 1.3mm, 최대 11mm다. **학습 사진과 같은 가상 장면**에서 잰 값이며 실제 사진에서의 성능이 아니다. `Robot camera` 창은 로봇 맞은편에서 보므로 좌우가 지도와 반대다.
 
-[Ultralytics](https://github.com/ultralytics/ultralytics)와 이것으로 학습한 모델에는 AGPL-3.0이 적용된다. 모델과 사진은 저장소에 올리지 않는다.
+[Ultralytics](https://github.com/ultralytics/ultralytics)와 이것으로 학습한 모델에는 AGPL-3.0이 적용된다. 모델은 릴리스에만 올리고, 사진은 올리지 않는다.
 
 ## 코랩에서 YOLO 학습하기
 
@@ -251,7 +251,7 @@ python -m venv .venv-yolo
 ## 손 모양 모델 학습
 
 ```powershell
-.\.venv\Scripts\python.exe vision\train.py pretrain        # HaGRID 사전학습 → models/hagrid.pt
+.\.venv\Scripts\python.exe vision\train.py pretrain --epochs 50  # HaGRID 사전학습 → models/hagrid.pt
 .\.venv\Scripts\python.exe vision\train.py finetune        # 직접 수집한 자료로 이어 학습 → models/finetuned.pt
 .\.venv\Scripts\python.exe vision\train.py test            # HaGRID test 평가
 .\.venv\Scripts\python.exe vision\train.py webcam          # 직접 수집한 좌표로 손별 평가 (학습하지 않음)
@@ -281,13 +281,13 @@ python -m venv .venv-yolo
 
 `webcam`은 기본 방식, 학습 모델, `app.py`의 최종 판정(손끝 거리와 점수 검사 포함)을 손별로 비교하고 손 미검출률을 따로 보여 준다. 손이 한 번도 잡히지 않은 구간은 저장되지 않으므로 미검출률에 들어가지 않는다.
 
-HaGRID test(1,600개, 학습에 없는 사람)에서 macro F1은 0.992다. 정면 손 사진에서 잰 값이며 웹캠 성능이 아니다. 옆으로 돌린 핀치는 거의 인식하지 못한다. 가중치는 저장소에 없으므로 각자 학습해서 만든다.
+HaGRID test(1,600개, 학습에 없는 사람)에서 macro F1은 모델만 재면 0.992, 손끝 거리와 점수 검사까지 하는 앱 판정으로는 0.950이다(핀치 400개 중 72개 놓침). `test`는 모델만 잰 값을 출력한다. 정면 손 사진에서 잰 값이며 웹캠 성능이 아니다. 옆으로 돌린 핀치는 거의 인식하지 못한다. 가중치는 저장소에 없으므로 각자 학습해서 만든다.
 
 **추가 제스처 모델(선택)** — 앞의 기본 변환(`experiments.convert_hagrid`)을 먼저 마쳐야 한다. 조작용 4종에 브이(`peace`), 엄지 위(`like`), 엄지 아래(`dislike`), 검지(`one`), 세 손가락(`three`), 락(`rock`), 전화(`call`)를 더한 11종을 구분한다. 추가 7종은 화면에 이름만 표시하고 **로봇은 정지**한다. 단, `--lift manual`에서는 엄지 위·아래로 높이를 조절한다. HaGRID test(2,720개) macro F1은 0.987이다. 웹캠에서는 조작용 4종만 측정했고(한 명, 900개, macro F1 0.971), 추가 7종의 정확도는 재지 않았다.
 
 ```powershell
 .\.venv\Scripts\python.exe -m experiments.convert_hagrid --gestures               # 추가 제스처 좌표 변환 (인터넷 필요)
-.\.venv\Scripts\python.exe vision\train.py gestures                               # → models/gestures.pt
+.\.venv\Scripts\python.exe vision\train.py gestures --epochs 50                    # → models/gestures.pt
 .\.venv\Scripts\python.exe app.py --classifier trained --model models\gestures.pt
 ```
 
@@ -345,6 +345,7 @@ HaGRID test(1,600개, 학습에 없는 사람)에서 macro F1은 0.992다. 정�
 | [`experiments/train_yolo.ipynb`](experiments/train_yolo.ipynb) | 코랩에서 YOLO11n 물체 검출 모델 학습, 시험 평가, ONNX 변환 및 다운로드 |
 | `vision/curves.py` | 에포크별 손실·정확도 기록과 그래프 |
 | `vision/classifier.py` | 학습한 모델을 `app.py`에 연결. 손끝이 떨어져 있으면 핀치를 받지 않는 보조 검사 포함 |
+| `experiments/export_results.py` | 웹캠 측정 결과를 날짜와 손 좌표를 빼고 `results/`로 내보냄 |
 | `experiments/convert_hagrid.py` | [HaGRIDv2](https://github.com/hukenovs/hagrid) 손 좌표를 우리 라벨 4종의 CSV로 변환 |
 | `tests/test_follow.py` | 웹캠 없이 도는 단위 테스트 (안전 규칙 24개) |
 | `tests/test_sim.py` | 창 없이(DIRECT) 도는 시뮬레이터 테스트 (이동, 경계, 운반, 제어기, 시점과 조작 안내 12개) |
